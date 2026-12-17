@@ -74,6 +74,12 @@ Nepi Media Lab unifies **Video / GIF / WebP conversion** and **Lossless & Lossy 
 - **Unrestricted Custom Resolution**: Presets (`Original`, `240p`, `360p`, `480p`) plus custom dimensions validated per format spec (`16383 px` max for WebP, `65535 px` max for GIF) so output never upscales past the source.
 - **Timing & Motion Effects**: Preserve original source FPS / per-frame GIF timing by default, select manual/custom FPS, adjust playback speed (`0.25×` to `4.0×`), reverse playback, or create seamless ping-pong loops.
 
+### AI Frame Interpolation & Seamless Looping (RIFE 4.9 ONNX)
+- **AI Smooth Motion**: Optional `2×`, `3×`, `4×`, and Custom FPS frame interpolation powered by ONNX Runtime (`1.20.0`) with XNNPACK/NNAPI support, scene-cut guards, and duplicate-frame skipping across GIF, Animated WebP, and Video Compression.
+- **Find Seamless Loop Inside Video**: Standalone loop finder under **Trim & Crop → Seamless Loop** that locates matching source frames and updates the trim boundary automatically without AI generation.
+- **AI Loop Repair**: Optional RIFE-powered return transition (~200 ms scaled to output FPS) with automatic frame calculation, `100%` pixel-identical decoded endpoint enforcement, and post-export verification (`AiLoopRepairVerificationBadge`).
+- **Shared A/B Comparison**: Unified `Original` / `Processed` switcher and synchronized timeline scrubber with real processing statistics and AI-generated frame highlighting.
+
 ### Live Preview, Target File Size Optimization Modes & Presets
 - **Viewport-Aware Live Preview**: Switch between Original playback and rendered Live Output preview with transparency checkerboard support and accurate palette/dithering representation.
 - **Target File Size Sliders & Priority Modes**: Available in both GIF/WebP Editor and Compress Media with quick presets, KB/MB unit toggles, and custom sliders — plus three **Optimization Modes**: **Automatic** (prioritizing quality ≥ 720p and FPS < 720p with ≥ 14 FPS / ≥ 240p floors), **Keep Resolution**, and **Lock FPS** (for video/animation workflows).
@@ -89,8 +95,8 @@ Nepi Media Lab unifies **Video / GIF / WebP conversion** and **Lossless & Lossy 
 
 ## Privacy & Offline Architecture
 
-- **No Internet Permission**: The app manifest does not declare `android.permission.INTERNET`.
-- **100% On-Device Processing**: Decoding, preview rendering, quantization, encoding, and QR code generation all run locally.
+- **On-Demand AI Model Download Only**: `android.permission.INTERNET` is used solely when you explicitly confirm downloading the optional ~20.46 MB `rife49.onnx` model (`SHA-256` verified into app-private storage).
+- **100% On-Device Processing**: All media decoding, preview rendering, quantization, compression, encoding, RIFE inference, and QR code generation run locally — your media never leaves your device.
 - **Zero Ads, Tracking, or Accounts**: No advertising SDKs, telemetry, analytics, or sign-in requirements.
 
 ---
@@ -152,8 +158,8 @@ The Android app provides:
 
 ### 1. Clone and Configure SDK
 ```bash
-git clone <repository-url>
-cd nepi-gif-lab
+git clone https://github.com/Nepimeshi/nepi-media-lab.git
+cd nepi-media-lab
 ```
 Create a local `local.properties` file pointing to your Android SDK (or set `ANDROID_HOME`):
 ```properties
