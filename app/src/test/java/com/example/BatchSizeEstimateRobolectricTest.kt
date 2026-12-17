@@ -475,7 +475,7 @@ class BatchSizeEstimateRobolectricTest {
             savedResult = SavedGifResult(
                 contentUri = Uri.parse("content://media/external/images/media/1"),
                 fileName = "a.gif",
-                relativeFolder = "Pictures/Nepi GIF Lab",
+                relativeFolder = "Pictures/Nepi Media Lab",
                 thumbnailPath = null,
                 stats = EncodedGifStats(480, 270, 12f, 2000L, 24, 395_000L, 128, DitherMode.FLOYD_STEINBERG)
             )
@@ -685,7 +685,7 @@ class BatchSizeEstimateRobolectricTest {
             savedResult = SavedGifResult(
                 contentUri = Uri.parse("content://media/external/images/media/42"),
                 fileName = "finished.gif",
-                relativeFolder = "Pictures/Nepi GIF Lab",
+                relativeFolder = "Pictures/Nepi Media Lab",
                 thumbnailPath = null,
                 stats = EncodedGifStats(480, 270, 12f, 2000L, 24, 490_000L, 64, DitherMode.FLOYD_STEINBERG)
             )

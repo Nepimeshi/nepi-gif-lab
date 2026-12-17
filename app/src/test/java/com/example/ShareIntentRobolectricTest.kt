@@ -157,6 +157,7 @@ class ShareIntentRobolectricTest {
     fun `unsupported file share returns meaningful error and ClipData fallback works`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val authority = "com.test.share.other"
+        val pdf = File(context.cacheDir, "doc.pdf").apply { writeBytes("%PDF-1.7".toByteArray()) }
         val png = File(context.cacheDir, "photo.png").apply { writeBytes(byteArrayOf(0x89.toByte(), 80, 78, 71)) }
         val clip = File(context.cacheDir, "clip_only.mp4").apply { writeBytes(ByteArray(12) { 2 }) }
 
@@ -164,18 +165,27 @@ class ShareIntentRobolectricTest {
             context,
             authority,
             mapOf(
+                "doc.pdf" to (pdf to "application/pdf"),
                 "photo.png" to (png to "image/png"),
                 "clip_only.mp4" to (clip to "video/mp4")
             )
         )
 
         val badIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://$authority/photo.png"))
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://$authority/doc.pdf"))
         }
         val badResult = ShareIntentParser.parse(context, badIntent)
         assertTrue(badResult is IncomingShareResult.Unsupported)
         assertTrue((badResult as IncomingShareResult.Unsupported).message.contains("Unsupported"))
+
+        val photoIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://$authority/photo.png"))
+        }
+        val photoResult = ShareIntentParser.parse(context, photoIntent)
+        assertTrue("Expected CompressMedia for shared photo, got $photoResult", photoResult is IncomingShareResult.CompressMedia)
+        assertEquals(MediaInputType.IMAGE, (photoResult as IncomingShareResult.CompressMedia).items.first().second)
 
         // ClipData fallback when EXTRA_STREAM is absent
         val clipIntent = Intent(Intent.ACTION_SEND).apply {
@@ -185,5 +195,31 @@ class ShareIntentRobolectricTest {
         val clipResult = ShareIntentParser.parse(context, clipIntent)
         assertTrue(clipResult is IncomingShareResult.Single)
         assertEquals(MediaInputType.VIDEO, (clipResult as IncomingShareResult.Single).mediaType)
+    }
+
+    @Test
+    fun `single WebP ACTION_SEND resolves to Single WEBP and spools transient content URI`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val authority = "com.test.share.webp"
+        val webpHeader = "RIFF\u0020\u0000\u0000\u0000WEBPVP8L".toByteArray(Charsets.US_ASCII)
+        val webpFile = File(context.cacheDir, "sticker.webp").apply {
+            writeBytes(webpHeader + ByteArray(20) { 0 })
+        }
+        registerTestProvider(context, authority, mapOf("sticker.webp" to (webpFile to "image/webp")))
+
+        val contentUri = Uri.parse("content://$authority/sticker.webp")
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/webp"
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        val result = ShareIntentParser.parse(context, intent)
+        assertTrue("Expected Single WEBP share result, got $result", result is IncomingShareResult.Single)
+        val single = result as IncomingShareResult.Single
+        assertEquals(MediaInputType.WEBP, single.mediaType)
+        assertEquals("file", single.uri.scheme)
+        assertTrue(single.uri.path!!.endsWith(".webp"))
+        assertTrue(File(single.uri.path!!).exists())
     }
 }

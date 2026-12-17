@@ -58,6 +58,7 @@ enum class DitherMode(val label: String, val description: String) {
 
 enum class AspectRatioPreset(val label: String, val ratio: Float?) {
     ORIGINAL("Original", null),
+    FREE("Free", null),
     SQUARE_1_1("1:1", 1f),
     RATIO_4_3("4:3", 4f / 3f),
     RATIO_16_9("16:9", 16f / 9f),
@@ -77,10 +78,14 @@ data class NormalizedCropRect(
         left <= 0.001f && top <= 0.001f && right >= 0.999f && bottom >= 0.999f
 
     fun clamped(): NormalizedCropRect {
-        val l = left.coerceIn(0f, 0.95f)
-        val t = top.coerceIn(0f, 0.95f)
-        val r = right.coerceIn(l + 0.05f, 1f)
-        val b = bottom.coerceIn(t + 0.05f, 1f)
+        val safeL = if (left.isFinite()) left else 0f
+        val safeT = if (top.isFinite()) top else 0f
+        val safeR = if (right.isFinite()) right else 1f
+        val safeB = if (bottom.isFinite()) bottom else 1f
+        val l = safeL.coerceIn(0f, 0.95f)
+        val t = safeT.coerceIn(0f, 0.95f)
+        val r = safeR.coerceIn(l + 0.05f, 1f)
+        val b = safeB.coerceIn(t + 0.05f, 1f)
         return NormalizedCropRect(l, t, r, b)
     }
 
@@ -167,8 +172,8 @@ data class GifConversionSettings(
     fun sanitized(): GifConversionSettings = copy(
         customResolutionShortEdge = customResolutionShortEdge.coerceAtLeast(2),
         customColorCount = customColorCount.coerceIn(2, 256),
-        fps = fps.coerceIn(1f, 30f),
-        speed = speed.coerceIn(0.1f, 4f),
+        fps = (if (fps.isFinite()) fps else 15f).coerceIn(1f, 30f),
+        speed = (if (speed.isFinite()) speed else 1f).coerceIn(0.1f, 4f),
         rotationDegrees = ((rotationDegrees % 360) + 360) % 360,
         cropRect = cropRect.clamped(),
         webpQuality = webpQuality.coerceIn(0, 100)
@@ -497,11 +502,11 @@ object StudioFormatters {
                 if (parts.size != 2) return null
                 val mins = parts[0].toLong()
                 val secs = parts[1].toDouble()
-                if (mins < 0 || secs < 0.0 || secs >= 60.0) return null
+                if (mins < 0 || !secs.isFinite() || secs < 0.0 || secs >= 60.0) return null
                 (mins * 60_000L) + (secs * 1000.0).roundToLong()
             } else {
                 val secs = trimmed.toDouble()
-                if (secs < 0.0) return null
+                if (!secs.isFinite() || secs < 0.0) return null
                 (secs * 1000.0).roundToLong()
             }
         } catch (_: NumberFormatException) {

@@ -6,6 +6,11 @@ import android.content.Intent
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.data.BatchQueueRepository
+import com.example.data.GifStudioDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -43,13 +48,27 @@ class ConversionActionReceiver : BroadcastReceiver() {
                     context,
                     ConversionNotificationHelper.NOTIFICATION_ID_BATCH_ACTIVE
                 )
+                if (testDelegate == null) {
+                    val pendingResult = goAsync()
+                    val appContext = context.applicationContext
+                    CoroutineScope(Dispatchers.IO).launch {
+                        try {
+                            runCatching {
+                                val repo = BatchQueueRepository(GifStudioDatabase.getInstance(appContext).batchQueueDao())
+                                repo.markPendingAndActiveCancelled()
+                            }
+                        } finally {
+                            pendingResult.finish()
+                        }
+                    }
+                }
             }
 
             ACTION_RETRY_SINGLE -> {
                 val videoUri = intent.getStringExtra(GifConversionWorker.KEY_VIDEO_URI) ?: return
                 val notifId = intent.getIntExtra(
                     EXTRA_NOTIFICATION_ID,
-                    ConversionNotificationHelper.NOTIFICATION_ID_RESULT_BASE + 900
+                    ConversionNotificationHelper.NOTIFICATION_ID_FAILURE
                 )
                 ConversionNotificationHelper.cancelNotification(context, notifId)
 
@@ -173,8 +192,9 @@ class ConversionActionReceiver : BroadcastReceiver() {
 
             override fun cancelBatchQueue(context: Context) {
                 runCatching {
-                    WorkManager.getInstance(context.applicationContext)
-                        .cancelAllWorkByTag(GifConversionWorker.TAG_BATCH_WORK)
+                    val wm = WorkManager.getInstance(context.applicationContext)
+                    wm.cancelUniqueWork(BatchConversionWorker.UNIQUE_WORK_NAME)
+                    wm.cancelAllWorkByTag(GifConversionWorker.TAG_BATCH_WORK)
                 }
             }
 

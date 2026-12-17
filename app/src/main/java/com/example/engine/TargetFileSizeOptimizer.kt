@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -19,6 +20,12 @@ enum class TargetSizeStatus {
     ALREADY_WITHIN_TARGET,
     RECOMMENDED,
     DIFFICULT_OR_IMPOSSIBLE
+}
+
+enum class TargetSizeStrategy(val label: String) {
+    AUTOMATIC("Automatic"),
+    KEEP_RESOLUTION("Keep Resolution"),
+    LOCK_FRAMERATE("Lock FPS")
 }
 
 data class TargetSizeRecommendation(
@@ -46,13 +53,55 @@ object TargetFileSizeOptimizer {
     suspend fun analyze(
         frameSource: VideoFrameSource,
         currentSettings: GifConversionSettings,
-        targetBytes: Long
+        targetBytes: Long,
+        context: Context? = null,
+        strategy: TargetSizeStrategy = TargetSizeStrategy.AUTOMATIC
     ): TargetSizeRecommendation = withContext(Dispatchers.Default) {
         val safeTarget = targetBytes.coerceAtLeast(1024L)
         val base = currentSettings.sanitized()
         val metadata = frameSource.metadata
 
-        val currentEstimate = GifSizeEstimator.estimate(frameSource, base)
+        suspend fun estimateFor(candidate: GifConversionSettings): SizeEstimate {
+            if (candidate.outputFormat == OutputFormat.WEBP) {
+                if (context != null) {
+                    return WebPSizeEstimator.estimate(context, frameSource, candidate)
+                }
+                val webpFallbackBackend = WebPConversionEngine.testBackendOverride
+                if (webpFallbackBackend != null) {
+                    // Without a Context, estimate using scaled frame complexity via GIF estimator
+                    // adjusted for WebP compression efficiency.
+                    val gifEst = GifSizeEstimator.estimate(frameSource, candidate.copy(outputFormat = OutputFormat.GIF))
+                    val qFactor = if (candidate.isWebpLossless) {
+                        1.15
+                    } else {
+                        (0.28 + 0.55 * (candidate.resolvedWebpQuality / 100.0)).coerceIn(0.25, 0.90)
+                    }
+                    return gifEst.copy(
+                        estimatedBytes = (gifEst.estimatedBytes * qFactor).toLong().coerceAtLeast(1024L),
+                        outputFormat = OutputFormat.WEBP,
+                        webpQualityPreset = candidate.webpQualityPreset,
+                        webpQuality = candidate.resolvedWebpQuality,
+                        resolvedColorCount = 0
+                    )
+                }
+                val gifEst = GifSizeEstimator.estimate(frameSource, candidate.copy(outputFormat = OutputFormat.GIF))
+                val qFactor = if (candidate.isWebpLossless) {
+                    1.15
+                } else {
+                    (0.28 + 0.55 * (candidate.resolvedWebpQuality / 100.0)).coerceIn(0.25, 0.90)
+                }
+                return gifEst.copy(
+                    estimatedBytes = (gifEst.estimatedBytes * qFactor).toLong().coerceAtLeast(1024L),
+                    outputFormat = OutputFormat.WEBP,
+                    webpQualityPreset = candidate.webpQualityPreset,
+                    webpQuality = candidate.resolvedWebpQuality,
+                    resolvedColorCount = 0
+                )
+            }
+            return GifSizeEstimator.estimate(frameSource, candidate)
+        }
+
+        val currentEstimate = estimateFor(base)
         if (currentEstimate.estimatedBytes <= safeTarget) {
             return@withContext TargetSizeRecommendation(
                 status = TargetSizeStatus.ALREADY_WITHIN_TARGET,
@@ -83,21 +132,33 @@ object TargetFileSizeOptimizer {
         val currentFps = currentSchedule.effectiveFps.coerceIn(1f, 30f)
         val currentColors = currentEstimate.resolvedColorCount.coerceIn(2, 256)
 
-        val candidates = buildQualityPrioritizedCandidates(
-            base = base,
-            currentShortEdge = currentShortEdge,
-            currentFps = currentFps,
-            currentColors = currentColors,
-            currentBytes = currentEstimate.estimatedBytes,
-            targetBytes = safeTarget
-        )
+        val candidates = if (base.outputFormat == OutputFormat.WEBP) {
+            buildWebpQualityPrioritizedCandidates(
+                base = base,
+                currentShortEdge = currentShortEdge,
+                currentFps = currentFps,
+                currentBytes = currentEstimate.estimatedBytes,
+                targetBytes = safeTarget,
+                strategy = strategy
+            )
+        } else {
+            buildQualityPrioritizedCandidates(
+                base = base,
+                currentShortEdge = currentShortEdge,
+                currentFps = currentFps,
+                currentColors = currentColors,
+                currentBytes = currentEstimate.estimatedBytes,
+                targetBytes = safeTarget,
+                strategy = strategy
+            )
+        }
 
         var bestFitting: Pair<GifConversionSettings, SizeEstimate>? = null
         var smallestOverall: Pair<GifConversionSettings, SizeEstimate> = base to currentEstimate
 
         for (candidate in candidates) {
             coroutineContext.ensureActive()
-            val est = GifSizeEstimator.estimate(frameSource, candidate)
+            val est = estimateFor(candidate)
             if (est.estimatedBytes < smallestOverall.second.estimatedBytes) {
                 smallestOverall = candidate to est
             }
@@ -117,7 +178,8 @@ object TargetFileSizeOptimizer {
 
             val isSevere = (chosenShortEdge < SEVERE_SHORT_EDGE_THRESHOLD && chosenShortEdge < currentShortEdge) ||
                 (chosenFps < SEVERE_FPS_THRESHOLD && chosenFps < currentFps) ||
-                (chosenColors <= SEVERE_COLOR_THRESHOLD && chosenColors < currentColors)
+                (base.outputFormat != OutputFormat.WEBP && chosenColors <= SEVERE_COLOR_THRESHOLD && chosenColors < currentColors) ||
+                (base.outputFormat == OutputFormat.WEBP && !chosenSettings.isWebpLossless && chosenSettings.resolvedWebpQuality <= 35)
 
             val changes = describeChanges(
                 before = base,
@@ -172,12 +234,14 @@ object TargetFileSizeOptimizer {
         currentFps: Float,
         currentColors: Int,
         currentBytes: Long,
-        targetBytes: Long
+        targetBytes: Long,
+        strategy: TargetSizeStrategy = TargetSizeStrategy.AUTOMATIC
     ): List<GifConversionSettings> {
         val ratio = (targetBytes.toDouble() / currentBytes.toDouble()).coerceIn(0.02, 0.99)
         val result = ArrayList<GifConversionSettings>(12)
 
         fun applyShortEdge(s: GifConversionSettings, desiredEdge: Int): GifConversionSettings {
+            if (strategy == TargetSizeStrategy.KEEP_RESOLUTION) return s
             val evenEdge = max(MIN_USABLE_SHORT_EDGE, (min(desiredEdge, currentShortEdge) / 2) * 2)
                 .coerceAtMost(currentShortEdge)
             if (evenEdge >= currentShortEdge) return s
@@ -190,6 +254,7 @@ object TargetFileSizeOptimizer {
         }
 
         fun applyColorCount(s: GifConversionSettings, desiredColors: Int): GifConversionSettings {
+            if (currentColors <= 16) return s
             val clamped = desiredColors.coerceIn(16, currentColors)
             if (clamped >= currentColors) return s
             val preset = ColorQualityPreset.entries.firstOrNull { it.colorCount == clamped }
@@ -201,6 +266,8 @@ object TargetFileSizeOptimizer {
         }
 
         fun applyFps(s: GifConversionSettings, desiredFps: Float): GifConversionSettings {
+            if (strategy == TargetSizeStrategy.LOCK_FRAMERATE) return s
+            if (currentFps <= 5f) return s
             val targetFps = desiredFps.coerceIn(5f, currentFps)
             if (targetFps >= currentFps - 0.5f) return s
             return s.copy(useOriginalFps = false, fps = targetFps)
@@ -282,6 +349,99 @@ object TargetFileSizeOptimizer {
         return result
     }
 
+    private fun buildWebpQualityPrioritizedCandidates(
+        base: GifConversionSettings,
+        currentShortEdge: Int,
+        currentFps: Float,
+        currentBytes: Long,
+        targetBytes: Long,
+        strategy: TargetSizeStrategy = TargetSizeStrategy.AUTOMATIC
+    ): List<GifConversionSettings> {
+        val ratio = (targetBytes.toDouble() / currentBytes.toDouble()).coerceIn(0.02, 0.99)
+        val result = ArrayList<GifConversionSettings>(12)
+
+        fun applyShortEdge(s: GifConversionSettings, desiredEdge: Int): GifConversionSettings {
+            if (strategy == TargetSizeStrategy.KEEP_RESOLUTION) return s
+            val evenEdge = max(MIN_USABLE_SHORT_EDGE, (min(desiredEdge, currentShortEdge) / 2) * 2)
+                .coerceAtMost(currentShortEdge)
+            if (evenEdge >= currentShortEdge) return s
+            return when (evenEdge) {
+                480 -> s.copy(resolutionPreset = ResolutionPreset.P480, customResolutionShortEdge = 480)
+                360 -> s.copy(resolutionPreset = ResolutionPreset.P360, customResolutionShortEdge = 360)
+                240 -> s.copy(resolutionPreset = ResolutionPreset.P240, customResolutionShortEdge = 240)
+                else -> s.copy(resolutionPreset = ResolutionPreset.CUSTOM, customResolutionShortEdge = evenEdge)
+            }
+        }
+
+        fun applyFps(s: GifConversionSettings, desiredFps: Float): GifConversionSettings {
+            if (strategy == TargetSizeStrategy.LOCK_FRAMERATE) return s
+            if (currentFps <= 5f) return s
+            val targetFps = desiredFps.coerceIn(5f, currentFps)
+            if (targetFps >= currentFps - 0.5f) return s
+            return s.copy(useOriginalFps = false, fps = targetFps)
+        }
+
+        fun applyWebpQuality(s: GifConversionSettings, preset: WebPQualityPreset, customQ: Int = preset.defaultQuality): GifConversionSettings {
+            val currentQ = if (s.isWebpLossless) 101 else s.resolvedWebpQuality
+            val targetQ = if (preset == WebPQualityPreset.LOSSLESS) 101 else customQ.coerceIn(0, 100)
+            if (targetQ >= currentQ) return s
+            return if (preset == WebPQualityPreset.CUSTOM) {
+                s.copy(webpQualityPreset = WebPQualityPreset.CUSTOM, webpQuality = targetQ)
+            } else {
+                s.copy(webpQualityPreset = preset, webpQuality = preset.defaultQuality)
+            }
+        }
+
+        fun addUnique(candidate: GifConversionSettings) {
+            val clean = candidate.sanitized()
+            if (clean != base && result.none { it == clean }) {
+                result.add(clean)
+            }
+        }
+
+        // Tier 1: Step down from Lossless/High to Balanced/Smaller quality while keeping full resolution & FPS
+        addUnique(applyWebpQuality(base, WebPQualityPreset.BALANCED))
+        addUnique(applyWebpQuality(base, WebPQualityPreset.SMALLER))
+
+        // Tier 2: Gentle FPS + Smaller quality
+        if (ratio >= 0.35) {
+            val gentleFps = min(currentFps, max(12f, (currentFps * 0.78f).roundToInt().toFloat()))
+            addUnique(applyFps(applyWebpQuality(base, WebPQualityPreset.BALANCED), gentleFps))
+            addUnique(applyFps(applyWebpQuality(base, WebPQualityPreset.SMALLER), gentleFps))
+        }
+
+        // Tier 3-4: Progressive resolution + FPS + lossy WebP quality
+        val steps = listOf(
+            Triple(0.80, 12f, 65),
+            Triple(0.68, 12f, 58),
+            Triple(0.55, 10f, 52),
+            Triple(0.45, 8f, 45),
+            Triple(0.35, 6f, 38)
+        )
+        for ((edgeFactor, stepFps, stepQ) in steps) {
+            val edge = (currentShortEdge * edgeFactor).roundToInt()
+            addUnique(
+                applyShortEdge(
+                    applyFps(
+                        applyWebpQuality(base, WebPQualityPreset.CUSTOM, stepQ),
+                        min(currentFps, stepFps)
+                    ),
+                    edge
+                )
+            )
+        }
+
+        // Tier 5: Hard floor fallback
+        addUnique(
+            applyShortEdge(
+                applyFps(applyWebpQuality(base, WebPQualityPreset.CUSTOM, 30), min(currentFps, 5f)),
+                MIN_USABLE_SHORT_EDGE
+            )
+        )
+
+        return result
+    }
+
     private fun describeChanges(
         before: GifConversionSettings,
         beforeEstimate: SizeEstimate,
@@ -305,12 +465,20 @@ object TargetFileSizeOptimizer {
             changes += "Frame rate: $beforeLabel → $afterLabel"
         }
 
-        if (beforeEstimate.resolvedColorCount != afterEstimate.resolvedColorCount) {
-            changes += "Colors: ${beforeEstimate.resolvedColorCount} → ${afterEstimate.resolvedColorCount}"
-        }
+        if (before.outputFormat != OutputFormat.WEBP) {
+            if (beforeEstimate.resolvedColorCount != afterEstimate.resolvedColorCount) {
+                changes += "Colors: ${beforeEstimate.resolvedColorCount} → ${afterEstimate.resolvedColorCount}"
+            }
 
-        if (before.ditherMode != after.ditherMode) {
-            changes += "Dithering: ${before.ditherMode.label} → ${after.ditherMode.label}"
+            if (before.ditherMode != after.ditherMode) {
+                changes += "Dithering: ${before.ditherMode.label} → ${after.ditherMode.label}"
+            }
+        } else if (before.webpQualityPreset != after.webpQualityPreset ||
+            before.resolvedWebpQuality != after.resolvedWebpQuality
+        ) {
+            val beforeQ = if (before.isWebpLossless) "Lossless" else "${before.resolvedWebpQuality}%"
+            val afterQ = if (after.isWebpLossless) "Lossless" else "${after.resolvedWebpQuality}%"
+            changes += "WebP Quality: $beforeQ → $afterQ"
         }
 
         return changes

@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +78,9 @@ import com.example.engine.OutputFormat
 import com.example.engine.VideoMetadata
 import com.example.ui.theme.MonoSpecStyle
 import com.example.viewmodel.PreviewMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -159,7 +162,7 @@ fun VideoPreviewStage(
                         modifier = stageModifier
                             .background(Color.Black, RoundedCornerShape(10.dp))
                     ) {
-                        if (metadata.isGifInput) {
+                        if (metadata.isGifInput || metadata.isWebPInput) {
                             AnimatedGifOriginalPlayer(
                                 metadata = metadata,
                                 isPlaying = isPlaying,
@@ -270,7 +273,6 @@ private fun AnimatedGifOriginalPlayer(
 
     DisposableEffect(metadata.uri) {
         onDispose {
-            displayedBitmap?.let { if (!it.isRecycled) it.recycle() }
             displayedBitmap = null
         }
     }
@@ -282,25 +284,23 @@ private fun AnimatedGifOriginalPlayer(
         val finalBmp = if (normRot != 0) {
             val rotatedDims = GifGeometryCalculator.rotatedDimensions(raw.width, raw.height, normRot)
             try {
-                FrameTransformer.transformFrame(
-                    source = raw,
-                    extraRotationDegrees = normRot,
-                    cropRect = NormalizedCropRect.FULL,
-                    targetWidth = rotatedDims.width,
-                    targetHeight = rotatedDims.height,
-                    highQualityDownscale = true
-                )
+                withContext(Dispatchers.Default) {
+                    FrameTransformer.transformFrame(
+                        source = raw,
+                        extraRotationDegrees = normRot,
+                        cropRect = NormalizedCropRect.FULL,
+                        targetWidth = rotatedDims.width,
+                        targetHeight = rotatedDims.height,
+                        highQualityDownscale = true
+                    )
+                }
             } finally {
                 if (!raw.isRecycled) raw.recycle()
             }
         } else {
             raw
         }
-        val prev = displayedBitmap
         displayedBitmap = finalBmp
-        if (prev != null && prev !== finalBmp && !prev.isRecycled) {
-            prev.recycle()
-        }
     }
 
     // Animated playback loop synchronized to real GIF frame delays inside trim bounds
@@ -385,9 +385,10 @@ private fun NativeVideoTexturePlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPrepared by remember { mutableStateOf(false) }
-    var lastReportedPos by remember { mutableStateOf(-1L) }
+    var mediaPlayer by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember(uri) { mutableStateOf<Surface?>(null) }
+    var isPrepared by remember(uri) { mutableStateOf(false) }
+    var lastReportedPos by remember(uri) { mutableStateOf(-1L) }
 
     val latestTrimStart by rememberUpdatedState(trimStartMs)
     val latestTrimEnd by rememberUpdatedState(trimEndMs)
@@ -396,11 +397,10 @@ private fun NativeVideoTexturePlayer(
 
     DisposableEffect(uri) {
         onDispose {
-            try {
-                mediaPlayer?.release()
-            } catch (_: Throwable) {
-            }
+            runCatching { mediaPlayer?.release() }
             mediaPlayer = null
+            runCatching { activeSurface?.release() }
+            activeSurface = null
             isPrepared = false
         }
     }
@@ -478,62 +478,69 @@ private fun NativeVideoTexturePlayer(
                     .studioShimmer()
             )
         }
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                            applyRotationTransform(this@apply, width, height, rotationDegrees)
-                            val mp = MediaPlayer()
-                            try {
-                                mp.setDataSource(ctx, uri)
-                                mp.setSurface(Surface(surface))
-                                mp.isLooping = true
-                                mp.setVolume(0f, 0f) // Silent GIF preview feel
-                                mp.setOnPreparedListener { prepared ->
-                                    isPrepared = true
-                                    val startTarget = latestTrimStart.toInt()
-                                    if (startTarget > 0) prepared.seekTo(startTarget)
-                                    if (latestIsPlaying) prepared.start()
-                                }
-                                mp.prepareAsync()
-                                mediaPlayer = mp
-                            } catch (_: Throwable) {
+        key(uri) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = false
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                                applyRotationTransform(this@apply, width, height, rotationDegrees)
+                                runCatching { mediaPlayer?.release() }
+                                runCatching { activeSurface?.release() }
+                                val mp = MediaPlayer()
+                                val windowSurface = Surface(surface)
                                 try {
-                                    mp.release()
+                                    mp.setDataSource(ctx, uri)
+                                    mp.setSurface(windowSurface)
+                                    mp.isLooping = true
+                                    mp.setVolume(0f, 0f) // Silent GIF preview feel
+                                    mp.setOnErrorListener { _, _, _ ->
+                                        isPrepared = false
+                                        true
+                                    }
+                                    mp.setOnPreparedListener { prepared ->
+                                        isPrepared = true
+                                        val startTarget = latestTrimStart.toInt()
+                                        if (startTarget > 0) prepared.seekTo(startTarget)
+                                        if (latestIsPlaying) prepared.start()
+                                    }
+                                    mp.prepareAsync()
+                                    mediaPlayer = mp
+                                    activeSurface = windowSurface
                                 } catch (_: Throwable) {
+                                    runCatching { mp.release() }
+                                    runCatching { windowSurface.release() }
                                 }
                             }
-                        }
 
-                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                            applyRotationTransform(this@apply, width, height, rotationDegrees)
-                        }
-
-                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                            try {
-                                mediaPlayer?.release()
-                            } catch (_: Throwable) {
+                            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                                applyRotationTransform(this@apply, width, height, rotationDegrees)
                             }
-                            mediaPlayer = null
-                            isPrepared = false
-                            return true
-                        }
 
-                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                runCatching { mediaPlayer?.release() }
+                                mediaPlayer = null
+                                runCatching { activeSurface?.release() }
+                                activeSurface = null
+                                isPrepared = false
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                        }
                     }
-                }
-            },
-            update = { view ->
-                if (view.width > 0 && view.height > 0) {
-                    applyRotationTransform(view, view.width, view.height, rotationDegrees)
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(videoAlpha)
-        )
+                },
+                update = { view ->
+                    if (view.width > 0 && view.height > 0) {
+                        applyRotationTransform(view, view.width, view.height, rotationDegrees)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(videoAlpha)
+            )
+        }
     }
 }
 
@@ -620,6 +627,18 @@ internal fun detectCropHandle(
     }
 }
 
+private fun clampWithinBounds(
+    value: Float,
+    minVal: Float,
+    maxVal: Float,
+    floor: Float = 0f,
+    ceil: Float = 1f
+): Float {
+    val boundedMax = maxVal.coerceIn(floor, ceil)
+    val boundedMin = minVal.coerceIn(floor, boundedMax)
+    return value.coerceIn(boundedMin, boundedMax)
+}
+
 internal fun resizeCropCorner(
     c: NormalizedCropRect,
     handle: CropDragHandle,
@@ -628,34 +647,35 @@ internal fun resizeCropCorner(
     lockedRatio: Float?,
     srcAspect: Float
 ): NormalizedCropRect {
-    val rNorm = ((lockedRatio ?: srcAspect) / srcAspect).coerceIn(0.05f, 20f)
+    val safeSrcAspect = if (srcAspect.isFinite() && srcAspect > 0f) srcAspect else 1f
+    val rNorm = ((lockedRatio ?: safeSrcAspect) / safeSrcAspect).coerceIn(0.05f, 20f)
     val minW = maxOf(0.08f, 0.08f * rNorm).coerceAtMost(0.5f)
 
     if (lockedRatio == null) {
         return when (handle) {
             CropDragHandle.TOP_LEFT -> NormalizedCropRect(
-                left = (c.left + dx).coerceIn(0f, c.right - 0.08f),
-                top = (c.top + dy).coerceIn(0f, c.bottom - 0.08f),
+                left = clampWithinBounds(c.left + dx, 0f, c.right - 0.08f),
+                top = clampWithinBounds(c.top + dy, 0f, c.bottom - 0.08f),
                 right = c.right,
                 bottom = c.bottom
             )
             CropDragHandle.TOP_RIGHT -> NormalizedCropRect(
                 left = c.left,
-                top = (c.top + dy).coerceIn(0f, c.bottom - 0.08f),
-                right = (c.right + dx).coerceIn(c.left + 0.08f, 1f),
+                top = clampWithinBounds(c.top + dy, 0f, c.bottom - 0.08f),
+                right = clampWithinBounds(c.right + dx, c.left + 0.08f, 1f),
                 bottom = c.bottom
             )
             CropDragHandle.BOTTOM_LEFT -> NormalizedCropRect(
-                left = (c.left + dx).coerceIn(0f, c.right - 0.08f),
+                left = clampWithinBounds(c.left + dx, 0f, c.right - 0.08f),
                 top = c.top,
                 right = c.right,
-                bottom = (c.bottom + dy).coerceIn(c.top + 0.08f, 1f)
+                bottom = clampWithinBounds(c.bottom + dy, c.top + 0.08f, 1f)
             )
             CropDragHandle.BOTTOM_RIGHT -> NormalizedCropRect(
                 left = c.left,
                 top = c.top,
-                right = (c.right + dx).coerceIn(c.left + 0.08f, 1f),
-                bottom = (c.bottom + dy).coerceIn(c.top + 0.08f, 1f)
+                right = clampWithinBounds(c.right + dx, c.left + 0.08f, 1f),
+                bottom = clampWithinBounds(c.bottom + dy, c.top + 0.08f, 1f)
             )
             else -> c
         }
@@ -666,11 +686,11 @@ internal fun resizeCropCorner(
         CropDragHandle.TOP_LEFT -> {
             val deltaW = if (abs(dx) >= abs(dy * rNorm)) -dx else -dy * rNorm
             val maxW = minOf(c.right, c.bottom * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = newW / rNorm
             NormalizedCropRect(
-                left = c.right - newW,
-                top = c.bottom - newH,
+                left = (c.right - newW).coerceIn(0f, 1f),
+                top = (c.bottom - newH).coerceIn(0f, 1f),
                 right = c.right,
                 bottom = c.bottom
             )
@@ -678,37 +698,37 @@ internal fun resizeCropCorner(
         CropDragHandle.TOP_RIGHT -> {
             val deltaW = if (abs(dx) >= abs(dy * rNorm)) dx else -dy * rNorm
             val maxW = minOf(1f - c.left, c.bottom * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = newW / rNorm
             NormalizedCropRect(
                 left = c.left,
-                top = c.bottom - newH,
-                right = c.left + newW,
+                top = (c.bottom - newH).coerceIn(0f, 1f),
+                right = (c.left + newW).coerceIn(0f, 1f),
                 bottom = c.bottom
             )
         }
         CropDragHandle.BOTTOM_LEFT -> {
             val deltaW = if (abs(dx) >= abs(dy * rNorm)) -dx else dy * rNorm
             val maxW = minOf(c.right, (1f - c.top) * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = newW / rNorm
             NormalizedCropRect(
-                left = c.right - newW,
+                left = (c.right - newW).coerceIn(0f, 1f),
                 top = c.top,
                 right = c.right,
-                bottom = c.top + newH
+                bottom = (c.top + newH).coerceIn(0f, 1f)
             )
         }
         CropDragHandle.BOTTOM_RIGHT -> {
             val deltaW = if (abs(dx) >= abs(dy * rNorm)) dx else dy * rNorm
             val maxW = minOf(1f - c.left, (1f - c.top) * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = newW / rNorm
             NormalizedCropRect(
                 left = c.left,
                 top = c.top,
-                right = c.left + newW,
-                bottom = c.top + newH
+                right = (c.left + newW).coerceIn(0f, 1f),
+                bottom = (c.top + newH).coerceIn(0f, 1f)
             )
         }
         else -> c
@@ -723,15 +743,16 @@ internal fun resizeCropEdge(
     lockedRatio: Float?,
     srcAspect: Float
 ): NormalizedCropRect {
-    val rNorm = ((lockedRatio ?: srcAspect) / srcAspect).coerceIn(0.05f, 20f)
+    val safeSrcAspect = if (srcAspect.isFinite() && srcAspect > 0f) srcAspect else 1f
+    val rNorm = ((lockedRatio ?: safeSrcAspect) / safeSrcAspect).coerceIn(0.05f, 20f)
     val minW = maxOf(0.08f, 0.08f * rNorm).coerceAtMost(0.5f)
-    val minH = minW / rNorm
+    val minH = (minW / rNorm).coerceAtMost(1f)
 
     if (lockedRatio == null) {
         return when (handle) {
             CropDragHandle.TOP -> NormalizedCropRect(
                 left = c.left,
-                top = (c.top + dy).coerceIn(0f, c.bottom - 0.08f),
+                top = clampWithinBounds(c.top + dy, 0f, c.bottom - 0.08f),
                 right = c.right,
                 bottom = c.bottom
             )
@@ -739,10 +760,10 @@ internal fun resizeCropEdge(
                 left = c.left,
                 top = c.top,
                 right = c.right,
-                bottom = (c.bottom + dy).coerceIn(c.top + 0.08f, 1f)
+                bottom = clampWithinBounds(c.bottom + dy, c.top + 0.08f, 1f)
             )
             CropDragHandle.LEFT -> NormalizedCropRect(
-                left = (c.left + dx).coerceIn(0f, c.right - 0.08f),
+                left = clampWithinBounds(c.left + dx, 0f, c.right - 0.08f),
                 top = c.top,
                 right = c.right,
                 bottom = c.bottom
@@ -750,7 +771,7 @@ internal fun resizeCropEdge(
             CropDragHandle.RIGHT -> NormalizedCropRect(
                 left = c.left,
                 top = c.top,
-                right = (c.right + dx).coerceIn(c.left + 0.08f, 1f),
+                right = clampWithinBounds(c.right + dx, c.left + 0.08f, 1f),
                 bottom = c.bottom
             )
             else -> c
@@ -766,7 +787,7 @@ internal fun resizeCropEdge(
         CropDragHandle.TOP -> {
             val deltaH = -dy
             val maxH = minOf(c.bottom, 1f / rNorm)
-            val newH = (currentH + deltaH).coerceIn(minH, maxH)
+            val newH = clampWithinBounds(currentH + deltaH, minH, maxH)
             val newW = minOf(newH * rNorm, 1f)
             var newL = centerX - newW / 2f
             var newR = centerX + newW / 2f
@@ -778,12 +799,12 @@ internal fun resizeCropEdge(
                 newL -= (newR - 1f)
                 newR = 1f
             }
-            NormalizedCropRect(newL.coerceAtLeast(0f), c.bottom - newH, newR.coerceAtMost(1f), c.bottom)
+            NormalizedCropRect(newL.coerceAtLeast(0f), (c.bottom - newH).coerceIn(0f, 1f), newR.coerceAtMost(1f), c.bottom)
         }
         CropDragHandle.BOTTOM -> {
             val deltaH = dy
             val maxH = minOf(1f - c.top, 1f / rNorm)
-            val newH = (currentH + deltaH).coerceIn(minH, maxH)
+            val newH = clampWithinBounds(currentH + deltaH, minH, maxH)
             val newW = minOf(newH * rNorm, 1f)
             var newL = centerX - newW / 2f
             var newR = centerX + newW / 2f
@@ -795,12 +816,12 @@ internal fun resizeCropEdge(
                 newL -= (newR - 1f)
                 newR = 1f
             }
-            NormalizedCropRect(newL.coerceAtLeast(0f), c.top, newR.coerceAtMost(1f), c.top + newH)
+            NormalizedCropRect(newL.coerceAtLeast(0f), c.top, newR.coerceAtMost(1f), (c.top + newH).coerceIn(0f, 1f))
         }
         CropDragHandle.LEFT -> {
             val deltaW = -dx
             val maxW = minOf(c.right, 1f * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = minOf(newW / rNorm, 1f)
             var newT = centerY - newH / 2f
             var newB = centerY + newH / 2f
@@ -812,12 +833,12 @@ internal fun resizeCropEdge(
                 newT -= (newB - 1f)
                 newB = 1f
             }
-            NormalizedCropRect(c.right - newW, newT.coerceAtLeast(0f), c.right, newB.coerceAtMost(1f))
+            NormalizedCropRect((c.right - newW).coerceIn(0f, 1f), newT.coerceAtLeast(0f), c.right, newB.coerceAtMost(1f))
         }
         CropDragHandle.RIGHT -> {
             val deltaW = dx
             val maxW = minOf(1f - c.left, 1f * rNorm)
-            val newW = (currentW + deltaW).coerceIn(minW, maxW)
+            val newW = clampWithinBounds(currentW + deltaW, minW, maxW)
             val newH = minOf(newW / rNorm, 1f)
             var newT = centerY - newH / 2f
             var newB = centerY + newH / 2f
@@ -829,7 +850,7 @@ internal fun resizeCropEdge(
                 newT -= (newB - 1f)
                 newB = 1f
             }
-            NormalizedCropRect(c.left, newT.coerceAtLeast(0f), c.left + newW, newB.coerceAtMost(1f))
+            NormalizedCropRect(c.left, newT.coerceAtLeast(0f), (c.left + newW).coerceIn(0f, 1f), newB.coerceAtMost(1f))
         }
         else -> c
     }

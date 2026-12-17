@@ -319,8 +319,8 @@ fun TrimAndCropPanel(
     }
 
     fun applyCustomCropNow(reqW: Int, reqH: Int) {
-        val wFrac = (reqW.toFloat() / rotated.width.toFloat()).coerceIn(0.05f, 1f)
-        val hFrac = (reqH.toFloat() / rotated.height.toFloat()).coerceIn(0.05f, 1f)
+        val wFrac = (reqW.toFloat() / rotated.width.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
+        val hFrac = (reqH.toFloat() / rotated.height.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
         val centerX = (settings.cropRect.left + settings.cropRect.right) / 2f
         val centerY = (settings.cropRect.top + settings.cropRect.bottom) / 2f
         val left = (centerX - wFrac / 2f).coerceIn(0f, 1f - wFrac)
@@ -653,8 +653,13 @@ fun ResolutionAndTimingPanel(
             maxOf(croppedDims.width, croppedDims.height).toDouble() / sourceCroppedShortEdge.toDouble()
         } else 1.0
         val estLongEdge = (px * aspect).roundToLong()
-        if (estLongEdge > 65535L) {
-            resolutionError = "Resolution exceeds GIF specification maximum of 65535 px."
+        val specMaxPx = if (settings.outputFormat == OutputFormat.WEBP) 16383L else 65535L
+        if (estLongEdge > specMaxPx) {
+            resolutionError = if (settings.outputFormat == OutputFormat.WEBP) {
+                "Resolution exceeds WebP specification maximum of 16383 px."
+            } else {
+                "Resolution exceeds GIF specification maximum of 65535 px."
+            }
             return@LaunchedEffect
         }
         val requiredBytes = px.toLong() * estLongEdge * 4L
@@ -1088,8 +1093,8 @@ fun ColorAndDitherPanel(
             }
         }
     }
-    LaunchedEffect(webpQualityText, webpQualityUserEdited) {
-        if (!webpQualityUserEdited) return@LaunchedEffect
+    LaunchedEffect(webpQualityText, webpQualityUserEdited, settings.isWebpLossless) {
+        if (!webpQualityUserEdited || settings.isWebpLossless) return@LaunchedEffect
         val q = webpQualityText.toIntOrNull()
         if (q != null && q in 0..100) {
             delay(220L)
@@ -1341,55 +1346,63 @@ fun ColorAndDitherPanel(
                     }
 
                     SectionHeader(
-                        title = "Custom Quality (0–100)",
+                        title = if (settings.isWebpLossless) "WebP Encoding Mode" else "Lossy Quality (0–100)",
                         icon = Icons.Rounded.Tune,
                         accent = AccentBlue,
                         trailingBadge = if (settings.isWebpLossless) "Lossless" else "${settings.resolvedWebpQuality} / 100"
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Slider(
-                            value = settings.resolvedWebpQuality.toFloat().coerceIn(0f, 100f),
-                            onValueChange = { v ->
-                                val q = v.roundToInt().coerceIn(0, 100)
-                                webpDetents.onValueChanged(q.toFloat(), haptics)
-                                webpQualityText = q.toString()
-                                webpQualityUserEdited = false
-                                onUpdateSettings {
-                                    it.copy(
-                                        webpQualityPreset = WebPQualityPreset.CUSTOM,
-                                        webpQuality = q
-                                    )
-                                }
-                            },
-                            onValueChangeFinished = { webpDetents.onValueChangeFinished(haptics) },
-                            valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.primary,
-                                activeTrackColor = colors.primary,
-                                inactiveTrackColor = colors.surfaceContainerHighest
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("webp_quality_slider")
-                        )
-                        StudioTextField(
-                            value = webpQualityText,
-                            onValueChange = { txt ->
-                                webpQualityText = txt.filter(Char::isDigit).take(3)
-                                webpQualityUserEdited = true
-                            },
-                            label = "Quality",
-                            keyboardType = KeyboardType.Number,
-                            onDone = { focusManager.clearFocus() },
-                            modifier = Modifier
-                                .width(88.dp)
-                                .onFocusChanged { webpQualityFocused = it.isFocused }
-                                .testTag("webp_quality_input")
+                    if (!settings.isWebpLossless) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Slider(
+                                value = settings.resolvedWebpQuality.toFloat().coerceIn(0f, 100f),
+                                onValueChange = { v ->
+                                    val q = v.roundToInt().coerceIn(0, 100)
+                                    webpDetents.onValueChanged(q.toFloat(), haptics)
+                                    webpQualityText = q.toString()
+                                    webpQualityUserEdited = false
+                                    onUpdateSettings {
+                                        it.copy(
+                                            webpQualityPreset = WebPQualityPreset.CUSTOM,
+                                            webpQuality = q
+                                        )
+                                    }
+                                },
+                                onValueChangeFinished = { webpDetents.onValueChangeFinished(haptics) },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = colors.primary,
+                                    activeTrackColor = colors.primary,
+                                    inactiveTrackColor = colors.surfaceContainerHighest
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("webp_quality_slider")
+                            )
+                            StudioTextField(
+                                value = webpQualityText,
+                                onValueChange = { txt ->
+                                    webpQualityText = txt.filter(Char::isDigit).take(3)
+                                    webpQualityUserEdited = true
+                                },
+                                label = "Quality",
+                                keyboardType = KeyboardType.Number,
+                                onDone = { focusManager.clearFocus() },
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .onFocusChanged { webpQualityFocused = it.isFocused }
+                                    .testTag("webp_quality_input")
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Lossless WebP preserves every pixel and alpha channel exactly — select a lossy preset above to tune quality.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
                         )
                     }
 

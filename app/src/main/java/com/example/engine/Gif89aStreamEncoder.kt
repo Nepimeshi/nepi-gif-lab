@@ -84,6 +84,9 @@ class Gif89aStreamEncoder(
         top: Int = 0
     ) {
         check(!finished) { "Cannot add frames after finish() has been called." }
+        require(left >= 0 && top >= 0 && quantized.width > 0 && quantized.height > 0) {
+            "Frame rect ($left,$top,${quantized.width}x${quantized.height}) must have non-negative origin and positive size."
+        }
         require(left + quantized.width <= screenWidth && top + quantized.height <= screenHeight) {
             "Frame rect ($left,$top,${quantized.width}x${quantized.height}) exceeds screen (${screenWidth}x$screenHeight)."
         }

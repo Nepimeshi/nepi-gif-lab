@@ -570,9 +570,13 @@ class HapticsAndHistoryRobolectricTest {
         rawHelper.writableDatabase.close()
         rawHelper.close()
 
-        // 2. Open with Room v3 using MIGRATION_1_2 and MIGRATION_2_3 (NO destructive fallback!)
+        // 2. Open with Room v4 using MIGRATION_1_2, MIGRATION_2_3, and MIGRATION_3_4 (NO destructive fallback!)
         val migratedDb = Room.databaseBuilder(context, GifStudioDatabase::class.java, dbName)
-            .addMigrations(GifStudioDatabase.MIGRATION_1_2, GifStudioDatabase.MIGRATION_2_3)
+            .addMigrations(
+                GifStudioDatabase.MIGRATION_1_2,
+                GifStudioDatabase.MIGRATION_2_3,
+                GifStudioDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
         try {

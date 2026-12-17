@@ -402,7 +402,11 @@ class BatchConversionWorker(
                 failedCount = summary.failedCount,
                 cancelledCount = summary.cancelledCount
             )
-            Result.success()
+            if (summary.completedCount == 0 && summary.failedCount > 0) {
+                Result.failure()
+            } else {
+                Result.success()
+            }
         } catch (ce: CancellationException) {
             ConversionNotificationHelper.cancelNotification(
                 applicationContext,

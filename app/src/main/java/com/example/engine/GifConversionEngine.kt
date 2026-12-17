@@ -72,7 +72,12 @@ object GifConversionEngine {
             checkAvailableStorage(parent)
         }
 
-        val mediaLabel = if (metadata.isGifInput) "GIF" else "video"
+        val mediaLabel = when (metadata.inputType) {
+            MediaInputType.GIF -> "GIF"
+            MediaInputType.WEBP -> "WebP"
+            MediaInputType.IMAGE -> "photo"
+            MediaInputType.VIDEO -> "video"
+        }
         onProgress(
             ConversionProgress(
                 percent = 0f,
@@ -186,21 +191,28 @@ object GifConversionEngine {
             throw t
         }
 
-        coroutineContext.ensureActive()
-        onProgress(
-            ConversionProgress(
-                percent = 0.96f,
-                currentFrame = totalFrames,
-                totalFrames = totalFrames,
-                stage = "Verifying GIF89a output…",
-                isIndeterminate = false
+        try {
+            coroutineContext.ensureActive()
+            onProgress(
+                ConversionProgress(
+                    percent = 0.96f,
+                    currentFrame = totalFrames,
+                    totalFrames = totalFrames,
+                    stage = "Verifying GIF89a output…",
+                    isIndeterminate = false
+                )
             )
-        )
 
-        if (!outputFile.exists() || outputFile.length() < 14L) {
-            throw IOException("GIF encoding failed: output file is empty.")
+            if (!outputFile.exists() || outputFile.length() < 14L) {
+                throw IOException("GIF encoding failed: output file is empty.")
+            }
+            verifyGifHeader(outputFile)
+        } catch (t: Throwable) {
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            throw t
         }
-        verifyGifHeader(outputFile)
 
         EncodedGifStats(
             width = outputDims.width,
@@ -483,7 +495,7 @@ object GifConversionEngine {
         try {
             val stat = StatFs(directory.absolutePath)
             val availableBytes = stat.availableBytes
-            if (availableBytes in 1 until MIN_REQUIRED_FREE_BYTES) {
+            if (availableBytes in 1L until MIN_REQUIRED_FREE_BYTES) {
                 throw IOException(
                     "Insufficient storage space (${StudioFormatters.formatFileSize(availableBytes)} free). " +
                         "Please free up at least 16 MB and try again."

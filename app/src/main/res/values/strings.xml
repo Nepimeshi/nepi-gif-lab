@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Nepi GIF Lab</string>
+    <string name="app_name">Nepi Media Lab</string>
     <string name="app_tagline">Offline Video to GIF Lab</string>
 
     <!-- Navigation -->
@@ -59,7 +59,7 @@
     <string name="export_cancel">Cancel Export</string>
     <string name="export_cancelling">Cancelling…</string>
     <string name="export_success_title">Saved to Gallery</string>
-    <string name="export_success_folder">Pictures/Nepi GIF Lab</string>
+    <string name="export_success_folder">Pictures/Nepi Media Lab</string>
     <string name="export_share">Share GIF</string>
     <string name="export_open">Open in Viewer</string>
     <string name="export_done">Done</string>
@@ -100,6 +100,6 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_defaults">Conversion Defaults</string>
     <string name="settings_reset_all">Reset Saved Settings</string>
-    <string name="settings_storage_info">Output Folder: Pictures/Nepi GIF Lab</string>
+    <string name="settings_storage_info">Output Folder: Pictures/Nepi Media Lab</string>
     <string name="settings_engine_info">Pure offline native encoder (GIF89a) — no uploads or cloud servers.</string>
 </resources>

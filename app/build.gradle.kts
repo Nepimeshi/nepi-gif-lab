@@ -31,7 +31,7 @@ abstract class RenameReleaseApkTask : DefaultTask() {
         ?: error("Release build must define a non-blank versionName")
       val inputFile = File(builtArtifact.outputFile)
       val unsignedSuffix = if (inputFile.name.endsWith("-unsigned.apk")) "-unsigned" else ""
-      val outputFile = outputApkDir.get().file("Nepi-GIF-Lab-v$version$unsignedSuffix.apk").asFile
+      val outputFile = outputApkDir.get().file("Nepi-Media-Lab-v$version$unsignedSuffix.apk").asFile
       inputFile.copyTo(outputFile, overwrite = true)
       outputFile
     }
@@ -56,8 +56,8 @@ android {
     applicationId = "com.nepimeshi.nepigiflab"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2.6"
+    versionCode = 4
+    versionName = "1.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

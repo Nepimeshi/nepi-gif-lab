@@ -38,6 +38,7 @@ object ConversionNotificationHelper {
     const val NOTIFICATION_ID_SINGLE_ACTIVE = 4109
     const val NOTIFICATION_ID_BATCH_ACTIVE = 4110
     const val NOTIFICATION_ID_RESULT_BASE = 4200
+    const val NOTIFICATION_ID_FAILURE = NOTIFICATION_ID_RESULT_BASE + 1500
     const val NOTIFICATION_ID_BATCH_RESULT = 4111
 
     const val EXTRA_NAV_DESTINATION = "com.example.EXTRA_NAV_DESTINATION"
@@ -187,9 +188,9 @@ object ConversionNotificationHelper {
             !sourceName.isNullOrBlank() ->
                 "Converting $sourceName"
             outputFormat == OutputFormat.WEBP ->
-                "Nepi GIF Lab · Converting to WebP"
+                "Nepi Media Lab · Converting to WebP"
             else ->
-                "Nepi GIF Lab · Converting"
+                "Nepi Media Lab · Converting"
         }
         val contentText = if (indeterminate || clampedPct <= 0) {
             stage
@@ -208,7 +209,7 @@ object ConversionNotificationHelper {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(contentText)
-            .setSubText("Nepi GIF Lab")
+            .setSubText("Nepi Media Lab")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -254,7 +255,7 @@ object ConversionNotificationHelper {
         val title = if (!currentFileName.isNullOrBlank()) {
             "Batch: $currentFileName"
         } else {
-            "Nepi GIF Lab · Batch Queue"
+            "Nepi Media Lab · Batch Queue"
         }
         val countsText = "Done $completedCount · Remaining $remainingCount"
         val body = if (indeterminate || clampedPct <= 0) {
@@ -361,7 +362,7 @@ object ConversionNotificationHelper {
         sourceName: String?,
         errorMessage: String,
         retryInputData: Data? = null,
-        notificationId: Int = NOTIFICATION_ID_RESULT_BASE + 900,
+        notificationId: Int = NOTIFICATION_ID_FAILURE,
         outputFormat: OutputFormat = OutputFormat.GIF
     ): Boolean {
         if (!canPostNotifications(context)) return false

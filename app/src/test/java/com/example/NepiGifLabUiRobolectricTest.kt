@@ -29,6 +29,7 @@ import com.example.engine.GifGeometryCalculator
 import com.example.engine.LiveGifPreviewData
 import com.example.engine.MediaInputType
 import com.example.engine.NormalizedCropRect
+import com.example.engine.OutputFormat
 import com.example.engine.ResolutionPreset
 import com.example.engine.SavedGifResult
 import com.example.engine.VideoMetadata
@@ -75,7 +76,7 @@ class NepiGifLabUiRobolectricTest {
         val result = SavedGifResult(
             contentUri = Uri.parse("content://media/external/images/media/101"),
             fileName = "NepiGifLab_demo_20261121.gif",
-            relativeFolder = "Pictures/Nepi GIF Lab",
+            relativeFolder = "Pictures/Nepi Media Lab",
             thumbnailPath = null,
             stats = EncodedGifStats(
                 width = 480,
@@ -712,8 +713,8 @@ class NepiGifLabUiRobolectricTest {
         composeRule.onNodeWithTag("batch_convert_button").assertIsDisplayed().performClick()
 
         composeRule.onNodeWithText("Import Video").assertIsDisplayed()
-        composeRule.onNodeWithText("Import GIF").assertIsDisplayed()
-        composeRule.onNodeWithText("Batch Convert Videos & GIFs").assertIsDisplayed()
+        composeRule.onNodeWithText("Import GIF / WebP").assertIsDisplayed()
+        composeRule.onNodeWithText("Batch Convert Videos, GIFs & WebP").assertIsDisplayed()
 
         assertEquals(1, videoClicks)
         assertEquals(1, gifClicks)
@@ -990,7 +991,7 @@ class NepiGifLabUiRobolectricTest {
                     percent = 0.999f,
                     currentFrame = 50,
                     totalFrames = 50,
-                    stage = "Saving to Pictures/Nepi GIF Lab…",
+                    stage = "Saving to Pictures/Nepi Media Lab…",
                     isIndeterminate = false
                 ),
                 workId = workId
@@ -1005,7 +1006,7 @@ class NepiGifLabUiRobolectricTest {
         val result = SavedGifResult(
             contentUri = Uri.parse("content://media/external/images/media/202"),
             fileName = "NepiGifLab_smooth_20261125.gif",
-            relativeFolder = "Pictures/Nepi GIF Lab",
+            relativeFolder = "Pictures/Nepi Media Lab",
             thumbnailPath = null,
             stats = EncodedGifStats(
                 width = 480,
@@ -1280,5 +1281,111 @@ class NepiGifLabUiRobolectricTest {
 
         frameA.recycle()
         frameB.recycle()
+    }
+
+    @Test
+    fun `batch queue shows one-tap GIF WebP format toggle only for GIF and WebP items`() {
+        var batchState by mutableStateOf(
+            BatchUiState(
+                sharedSettings = GifConversionSettings.DEFAULT.copy(outputFormat = OutputFormat.GIF),
+                items = listOf(
+                    BatchQueueItem(
+                        id = "gif_item",
+                        uri = Uri.parse("content://test/sample.gif"),
+                        displayName = "sample.gif",
+                        inputType = MediaInputType.GIF,
+                        durationMs = 1500L,
+                        width = 480,
+                        height = 270,
+                        status = BatchItemStatus.QUEUED,
+                        stage = "Ready"
+                    ),
+                    BatchQueueItem(
+                        id = "webp_item",
+                        uri = Uri.parse("content://test/anim.webp"),
+                        displayName = "anim.webp",
+                        inputType = MediaInputType.WEBP,
+                        durationMs = 1500L,
+                        width = 480,
+                        height = 270,
+                        customSettings = GifConversionSettings.DEFAULT.copy(outputFormat = OutputFormat.WEBP),
+                        status = BatchItemStatus.QUEUED,
+                        stage = "Ready"
+                    ),
+                    BatchQueueItem(
+                        id = "video_item",
+                        uri = Uri.parse("content://test/clip.mp4"),
+                        displayName = "clip.mp4",
+                        inputType = MediaInputType.VIDEO,
+                        durationMs = 2000L,
+                        width = 640,
+                        height = 360,
+                        status = BatchItemStatus.QUEUED,
+                        stage = "Ready"
+                    ),
+                    BatchQueueItem(
+                        id = "done_gif",
+                        uri = Uri.parse("content://test/done.gif"),
+                        displayName = "done.gif",
+                        inputType = MediaInputType.GIF,
+                        durationMs = 1000L,
+                        width = 320,
+                        height = 240,
+                        status = BatchItemStatus.COMPLETED,
+                        stage = "Saved"
+                    )
+                )
+            )
+        )
+
+        composeRule.setContent {
+            GifStudioTheme {
+                BatchConversionScreen(
+                    state = batchState,
+                    onBack = {},
+                    onAddVideos = {},
+                    onRemoveItem = {},
+                    onClearQueue = {},
+                    onUpdateSharedSettings = {},
+                    onResetDefaults = {},
+                    onStartBatch = {},
+                    onCancelBatch = {},
+                    onOpenGif = {},
+                    onShareGif = {},
+                    onSetItemCustomSettings = { itemId, custom ->
+                        batchState = batchState.copy(
+                            items = batchState.items.map { item ->
+                                if (item.id == itemId) item.copy(customSettings = custom) else item
+                            }
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // GIF item defaults to shared GIF output -> quick toggle offers "→ WebP"
+        composeRule.onNodeWithTag("batch_quick_format_gif_item").assertIsDisplayed()
+        composeRule.onNodeWithText("→ WebP").assertIsDisplayed()
+
+        // WebP item has WEBP custom output -> quick toggle offers "→ GIF"
+        composeRule.onNodeWithTag("batch_quick_format_webp_item").assertIsDisplayed()
+        composeRule.onNodeWithText("→ GIF").assertIsDisplayed()
+
+        // Video and completed GIF items do not expose the quick format chip
+        composeRule.onNodeWithTag("batch_quick_format_video_item").assertDoesNotExist()
+        composeRule.onNodeWithTag("batch_quick_format_done_gif").assertDoesNotExist()
+
+        // Tapping GIF item's quick button switches its output to WebP without opening the sheet
+        composeRule.onNodeWithTag("batch_quick_format_gif_item").performClick()
+        composeRule.waitForIdle()
+        val updatedGifItem = batchState.items.first { it.id == "gif_item" }
+        assertEquals(OutputFormat.WEBP, updatedGifItem.customSettings?.outputFormat)
+
+        // Tapping WebP item's quick button switches its output to GIF
+        composeRule.onNodeWithTag("batch_quick_format_webp_item").performClick()
+        composeRule.waitForIdle()
+        val updatedWebpItem = batchState.items.first { it.id == "webp_item" }
+        assertEquals(OutputFormat.GIF, updatedWebpItem.customSettings?.outputFormat)
     }
 }

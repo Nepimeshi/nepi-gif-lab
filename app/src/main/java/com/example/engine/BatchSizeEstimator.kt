@@ -6,6 +6,7 @@ import com.example.data.GifSettingsCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -156,6 +157,8 @@ class BatchEstimateManager(
         val nextStates = LinkedHashMap<String, BatchItemEstimateState>(_estimates.value.size)
         val existingStates = _estimates.value
 
+        val jobsToStart = ArrayList<Job>(requests.size)
+
         for (req in requests) {
             // Preserve prior estimate on already-completed items (for estimated-vs-actual comparison)
             if (req.isCompleted) {
@@ -204,7 +207,7 @@ class BatchEstimateManager(
             running?.job?.cancel()
             nextStates[req.id] = BatchItemEstimateState.Estimating
 
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 val resultState = try {
                     semaphore.withPermit {
                         val estimate = withContext(ioDispatcher) {
@@ -240,9 +243,11 @@ class BatchEstimateManager(
                 publishResultIfCurrent(req.id, uriStr, settingsKey, resultState)
             }
             activeJobs[req.id] = ActiveJob(uriStr, settingsKey, job)
+            jobsToStart.add(job)
         }
 
         _estimates.value = nextStates
+        jobsToStart.forEach { it.start() }
     }
 
     @Synchronized

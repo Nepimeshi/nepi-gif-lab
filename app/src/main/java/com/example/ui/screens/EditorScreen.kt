@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import com.example.engine.GifConversionSettings
 import com.example.engine.GifGeometryCalculator
 import com.example.engine.OutputFormat
 import com.example.engine.StudioFormatters
+import com.example.engine.TargetSizeStrategy
 import com.example.ui.components.ColorAndDitherPanel
 import com.example.ui.components.LocalStudioHaptics
 import com.example.ui.components.OutputFormatSelector
@@ -108,6 +110,7 @@ fun EditorScreen(
     onRenamePreset: (Long, String) -> Unit = { _, _ -> },
     onDeletePreset: (Long) -> Unit = {},
     onAnalyzeTargetSize: (Long) -> Unit = {},
+    onAnalyzeTargetSizeWithStrategy: ((Long, TargetSizeStrategy) -> Unit)? = null,
     onAcceptTargetSizeRecommendation: () -> Unit = {},
     onDismissTargetSizeRecommendation: () -> Unit = {},
     onPreviewViewportChanged: (Int) -> Unit = {}
@@ -463,7 +466,8 @@ fun EditorScreen(
             onDismiss = {
                 onDismissTargetSizeRecommendation()
                 showTargetSizeSheet = false
-            }
+            },
+            onAnalyzeTargetBytesWithStrategy = onAnalyzeTargetSizeWithStrategy
         )
     }
 }
@@ -606,32 +610,30 @@ private fun EstimatedSizeBanner(
                 }
             }
 
-            if (format == OutputFormat.GIF) {
-                Surface(
-                    color = colors.primaryContainer,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onTargetSizeClick)
-                        .testTag("target_size_button")
+            Surface(
+                color = colors.primaryContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onTargetSizeClick)
+                    .testTag("target_size_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DataUsage,
-                            contentDescription = "Target file size",
-                            tint = colors.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Target",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onPrimaryContainer
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.DataUsage,
+                        contentDescription = "Target file size",
+                        tint = colors.primary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Target",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onPrimaryContainer
+                    )
                 }
             }
         }
@@ -698,7 +700,11 @@ private fun EditorWorkbenchPanel(
             )
             WorkbenchTabPill(
                 label = colorTabLabel,
-                icon = Icons.Rounded.ColorLens,
+                icon = if (state.settings.outputFormat == OutputFormat.WEBP) {
+                    Icons.Rounded.HighQuality
+                } else {
+                    Icons.Rounded.ColorLens
+                },
                 selected = state.activeTab == EditorTab.COLOR_DITHER,
                 onClick = {
                     if (state.activeTab != EditorTab.COLOR_DITHER) haptics.perform(StudioHapticEvent.SELECTION)

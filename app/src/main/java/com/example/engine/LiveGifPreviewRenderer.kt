@@ -181,9 +181,9 @@ object LiveGifPreviewRenderer {
             67
         }
 
-        // For GIF sources, AnimatedGifFrameSource already composites onto its native logical canvas;
+        // For GIF and WebP sources, frame sources already composite onto their native logical canvas;
         // passing null avoids a redundant single-pass bilinear scale before high-quality transform.
-        val isGifSource = frameSource is AnimatedGifFrameSource
+        val isGifSource = frameSource is AnimatedGifFrameSource || frameSource is AnimatedWebPFrameSource
         val decodeEdge = if (isGifSource) {
             null
         } else {
@@ -490,6 +490,7 @@ object LiveGifPreviewRenderer {
         count: Int = 10,
         thumbMaxEdge: Int = 160
     ): List<Bitmap> = withContext(Dispatchers.Default) {
+        if (count <= 0) return@withContext emptyList()
         val durationMs = frameSource.metadata.durationMs.coerceAtLeast(100L)
         val thumbs = ArrayList<Bitmap>(count)
         try {

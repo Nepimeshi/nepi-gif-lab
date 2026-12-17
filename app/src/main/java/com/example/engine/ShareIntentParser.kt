@@ -13,6 +13,7 @@ sealed interface IncomingShareResult {
     data object None : IncomingShareResult
     data class Single(val uri: Uri, val mediaType: MediaInputType) : IncomingShareResult
     data class Multiple(val uris: List<Uri>, val skippedCount: Int = 0) : IncomingShareResult
+    data class CompressMedia(val items: List<Pair<Uri, MediaInputType>>, val skippedCount: Int = 0) : IncomingShareResult
     data class Unsupported(val message: String) : IncomingShareResult
 }
 
@@ -25,6 +26,10 @@ object ShareIntentParser {
 
     private val SUPPORTED_VIDEO_EXTENSIONS = setOf(
         "mp4", "mov", "mkv", "webm", "3gp", "m4v", "avi", "ts", "mpeg", "mpg"
+    )
+
+    private val SUPPORTED_IMAGE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "heic", "heif", "bmp"
     )
 
     fun extractRawUris(intent: Intent?): List<Uri> {
@@ -61,6 +66,8 @@ object ShareIntentParser {
                 clip.getItemAt(i)?.uri?.let { collected.add(it) }
             }
         }
+
+        intent.data?.let { collected.add(it) }
 
         return collected.toList()
     }
@@ -101,7 +108,14 @@ object ShareIntentParser {
 
         if (validItems.isEmpty()) {
             return IncomingShareResult.Unsupported(
-                "Unsupported file format. Nepi GIF Lab supports video files and animated GIFs (.gif)."
+                "Unsupported file format. Nepi Media Lab supports videos, photos, animated GIFs (.gif), and WebP images (.webp)."
+            )
+        }
+
+        if (validItems.any { it.second == MediaInputType.IMAGE }) {
+            return IncomingShareResult.CompressMedia(
+                items = validItems,
+                skippedCount = skipped
             )
         }
 
@@ -126,9 +140,11 @@ object ShareIntentParser {
             ?.lowercase(Locale.US)
 
         if (resolverMime == "image/gif") return MediaInputType.GIF
+        if (resolverMime == "image/webp") return MediaInputType.WEBP
+        if (resolverMime != null && resolverMime.startsWith("image/")) return MediaInputType.IMAGE
         if (resolverMime != null && resolverMime.startsWith("video/")) return MediaInputType.VIDEO
 
-        // Reject clearly unsupported explicit MIME types (e.g., PNG, JPEG, PDF, text)
+        // Reject clearly unsupported explicit MIME types (e.g., PDF, text)
         if (resolverMime != null &&
             resolverMime != "*/*" &&
             resolverMime != "application/octet-stream"
@@ -136,16 +152,23 @@ object ShareIntentParser {
             return null
         }
 
-        // Check actual GIF magic bytes when stream is readable
+        // Check actual GIF / WebP magic bytes when stream is readable
         if (AnimatedGifFrameSource.isGifUri(context, uri)) {
             return MediaInputType.GIF
+        }
+        if (AnimatedWebPFrameSource.isWebPUri(context, uri)) {
+            return MediaInputType.WEBP
         }
 
         val ext = queryExtension(context, uri)
         if (ext == "gif") return MediaInputType.GIF
+        if (ext == "webp") return MediaInputType.WEBP
+        if (ext != null && ext in SUPPORTED_IMAGE_EXTENSIONS) return MediaInputType.IMAGE
         if (ext != null && ext in SUPPORTED_VIDEO_EXTENSIONS) return MediaInputType.VIDEO
 
         if (fallbackIntentMime == "image/gif") return MediaInputType.GIF
+        if (fallbackIntentMime == "image/webp") return MediaInputType.WEBP
+        if (fallbackIntentMime != null && fallbackIntentMime.startsWith("image/")) return MediaInputType.IMAGE
         if (fallbackIntentMime != null && fallbackIntentMime.startsWith("video/")) return MediaInputType.VIDEO
 
         return null
@@ -185,17 +208,32 @@ object ShareIntentParser {
                     ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     ?.take(48)
                     ?.takeIf { it.isNotBlank() }
-                val defaultExt = if (mediaType == MediaInputType.GIF) "gif" else "mp4"
+                val defaultExt = when (mediaType) {
+                    MediaInputType.GIF -> "gif"
+                    MediaInputType.WEBP -> "webp"
+                    MediaInputType.IMAGE -> "jpg"
+                    MediaInputType.VIDEO -> "mp4"
+                }
                 val fileName = rawName?.let {
                     if (it.contains('.')) it else "$it.$defaultExt"
                 } ?: "shared_${System.currentTimeMillis()}.$defaultExt"
                 val outFile = File(dir, "${System.currentTimeMillis()}_$fileName")
-                inputStream.use { input ->
-                    FileOutputStream(outFile).use { out ->
-                        input.copyTo(out, bufferSize = 64 * 1024)
+                try {
+                    inputStream.use { input ->
+                        FileOutputStream(outFile).use { out ->
+                            input.copyTo(out, bufferSize = 64 * 1024)
+                        }
                     }
+                    if (outFile.length() > 0L) {
+                        Uri.fromFile(outFile)
+                    } else {
+                        runCatching { outFile.delete() }
+                        uri
+                    }
+                } catch (t: Throwable) {
+                    runCatching { outFile.delete() }
+                    throw t
                 }
-                if (outFile.length() > 0L) Uri.fromFile(outFile) else uri
             }.getOrDefault(uri)
         }
         return uri

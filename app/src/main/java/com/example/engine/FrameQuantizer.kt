@@ -689,19 +689,21 @@ object FrameQuantizer {
      */
     internal fun detectTransparency(pixels: IntArray): Boolean {
         var hasTransparentPixel = false
+        var hasSemiTransparentPixel = false
         var hasOpaquePixel = false
         var hasNonZeroRgb = false
         for (p in pixels) {
             val a = (p ushr 24) and 0xFF
             if (a < 128) {
                 hasTransparentPixel = true
+                if (a in 1..127) hasSemiTransparentPixel = true
             } else {
                 hasOpaquePixel = true
             }
             if ((p and 0x00FFFFFF) != 0) {
                 hasNonZeroRgb = true
             }
-            if (hasTransparentPixel && hasOpaquePixel) return true
+            if (hasSemiTransparentPixel || (hasTransparentPixel && hasOpaquePixel)) return true
         }
         return hasTransparentPixel && !hasNonZeroRgb
     }

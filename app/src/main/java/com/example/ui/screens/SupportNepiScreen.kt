@@ -169,7 +169,7 @@ fun SupportNepiScreen(
                         )
                     }
                     Text(
-                        text = "Nepi GIF Lab has no ads, subscriptions, or paywalls. If it saves you time, you can support ongoing development with a direct cryptocurrency transfer. QR codes are generated locally on your device.",
+                        text = "Nepi Media Lab has no ads, subscriptions, or paywalls. If it saves you time, you can support ongoing development with a direct cryptocurrency transfer. QR codes are generated locally on your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )

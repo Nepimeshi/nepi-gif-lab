@@ -15,14 +15,25 @@ import com.example.engine.DitherMode
 import com.example.engine.GifConversionEngine
 import com.example.engine.GifConversionSettings
 import com.example.engine.GifSizeEstimator
+import com.example.engine.CompressionMode
+import com.example.engine.CompressionResolution
+import com.example.engine.MediaCompressionSettings
+import com.example.engine.MediaTargetSizeOptimizer
 import com.example.engine.ResolutionPreset
 import com.example.engine.TargetFileSizeOptimizer
 import com.example.engine.TargetSizeRecommendation
 import com.example.engine.TargetSizeStatus
+import com.example.engine.TargetSizeStrategy
 import com.example.engine.VideoFrameSource
 import com.example.engine.VideoMetadata
 import com.example.ui.components.TargetFileSizeBottomSheet
+import com.example.ui.screens.CompressScreen
 import com.example.ui.theme.GifStudioTheme
+import com.example.viewmodel.CompressItemStatus
+import com.example.viewmodel.CompressQueueItem
+import com.example.viewmodel.CompressUiState
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,5 +227,189 @@ class TargetFileSizeRobolectricTest {
             .performScrollTo()
             .performClick()
         assertTrue(accepted)
+    }
+
+    @Test
+    fun `gif target size optimizer strictly honors KEEP_RESOLUTION and LOCK_FRAMERATE strategies`() = runTest {
+        val source = SyntheticColorfulSource(w = 320, h = 240, durationMs = 2_000L, sourceFps = 20f)
+        val settings = GifConversionSettings(
+            resolutionPreset = ResolutionPreset.ORIGINAL,
+            useOriginalFps = false,
+            fps = 20f,
+            colorQualityPreset = ColorQualityPreset.C256,
+            ditherMode = DitherMode.FLOYD_STEINBERG
+        )
+
+        val keepRes = TargetFileSizeOptimizer.analyze(
+            frameSource = source,
+            currentSettings = settings,
+            targetBytes = 10_000L,
+            strategy = TargetSizeStrategy.KEEP_RESOLUTION
+        )
+        assertEquals(ResolutionPreset.ORIGINAL, keepRes.recommendedSettings.resolutionPreset)
+
+        val lockFps = TargetFileSizeOptimizer.analyze(
+            frameSource = source,
+            currentSettings = settings,
+            targetBytes = 10_000L,
+            strategy = TargetSizeStrategy.LOCK_FRAMERATE
+        )
+        assertFalse(lockFps.recommendedSettings.useOriginalFps)
+        assertEquals(20f, lockFps.recommendedSettings.fps, 0.01f)
+    }
+
+    @Test
+    fun `media compression target size optimizer strictly honors KEEP_RESOLUTION and LOCK_FRAMERATE`() {
+        val keepResVideo = MediaTargetSizeOptimizer.recommendForVideo(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            sourceFps = 60f,
+            durationMs = 20_000L,
+            targetBytes = 500_000L,
+            strategy = TargetSizeStrategy.KEEP_RESOLUTION
+        )
+        assertEquals(CompressionResolution.ORIGINAL, keepResVideo.settings.resolution)
+        assertTrue(keepResVideo.settings.keepResolutionForTargetSize)
+
+        val lockFpsVideo = MediaTargetSizeOptimizer.recommendForVideo(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            sourceFps = 60f,
+            durationMs = 20_000L,
+            targetBytes = 500_000L,
+            strategy = TargetSizeStrategy.LOCK_FRAMERATE
+        )
+        assertTrue(lockFpsVideo.settings.useOriginalFps)
+
+        val keepResPhoto = MediaTargetSizeOptimizer.recommendForPhoto(
+            sourceWidth = 4000,
+            sourceHeight = 3000,
+            sourceSizeBytes = 3_000_000L,
+            targetBytes = 200_000L,
+            strategy = TargetSizeStrategy.KEEP_RESOLUTION
+        )
+        assertEquals(CompressionResolution.ORIGINAL, keepResPhoto.settings.resolution)
+        assertTrue(keepResPhoto.settings.keepResolutionForTargetSize)
+    }
+
+    @Test
+    fun `editor target size sheet renders and forwards Automatic Keep Resolution and Lock FPS`() {
+        var recordedStrategy: TargetSizeStrategy? = null
+        composeRule.setContent {
+            GifStudioTheme {
+                TargetFileSizeBottomSheet(
+                    currentEstimatedBytes = 2_000_000L,
+                    isAnalyzing = false,
+                    recommendation = null,
+                    errorMessage = null,
+                    onAnalyzeTargetBytes = {},
+                    onAcceptRecommendation = {},
+                    onDismiss = {},
+                    onAnalyzeTargetBytesWithStrategy = { _, strategy ->
+                        recordedStrategy = strategy
+                    }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("target_strategy_automatic").assertIsDisplayed()
+        composeRule.onNodeWithTag("target_strategy_keep_resolution").assertIsDisplayed()
+        composeRule.onNodeWithTag("target_strategy_lock_framerate").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("target_strategy_keep_resolution").performClick()
+        composeRule.onNodeWithTag("target_size_analyze_button").performScrollTo().performClick()
+        assertEquals(TargetSizeStrategy.KEEP_RESOLUTION, recordedStrategy)
+
+        composeRule.onNodeWithTag("target_strategy_lock_framerate").performClick()
+        composeRule.onNodeWithTag("target_size_analyze_button").performScrollTo().performClick()
+        assertEquals(TargetSizeStrategy.LOCK_FRAMERATE, recordedStrategy)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun `compress target size sheet shows Lock FPS only when videos are present`() {
+        val photo = CompressQueueItem(
+            id = "p1",
+            uri = Uri.parse("content://media/external/images/media/1"),
+            displayName = "photo.jpg",
+            isVideo = false,
+            originalSizeBytes = 2_000_000L,
+            width = 1600,
+            height = 1200,
+            status = CompressItemStatus.QUEUED
+        )
+        composeRule.setContent {
+            GifStudioTheme {
+                CompressScreen(
+                    state = CompressUiState(
+                        items = listOf(photo),
+                        settings = MediaCompressionSettings(mode = CompressionMode.LOSSY)
+                    ),
+                    onBack = {},
+                    onAddMedia = {},
+                    onRemoveItem = {},
+                    onClearQueue = {},
+                    onUpdateSettings = {},
+                    onAnalyzeTargetSize = {},
+                    onAcceptTargetSize = {},
+                    onDismissTargetSize = {},
+                    onStartCompression = {},
+                    onCancelCompression = {},
+                    onOpenMedia = { _, _ -> },
+                    onShareMedia = { _, _ -> },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        composeRule.onNodeWithTag("compress_target_size_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("compress_target_strategy_automatic").assertIsDisplayed()
+        composeRule.onNodeWithTag("compress_target_strategy_keep_resolution").assertIsDisplayed()
+        composeRule.onNodeWithTag("compress_target_strategy_lock_framerate").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun `compress target size sheet shows all 3 strategy modes for video queues`() {
+        val video = CompressQueueItem(
+            id = "v1",
+            uri = Uri.parse("content://media/external/video/media/1"),
+            displayName = "clip.mp4",
+            isVideo = true,
+            originalSizeBytes = 8_000_000L,
+            width = 1920,
+            height = 1080,
+            durationMs = 10_000L,
+            fps = 30f,
+            status = CompressItemStatus.QUEUED
+        )
+        composeRule.setContent {
+            GifStudioTheme {
+                CompressScreen(
+                    state = CompressUiState(
+                        items = listOf(video),
+                        settings = MediaCompressionSettings(mode = CompressionMode.LOSSY)
+                    ),
+                    onBack = {},
+                    onAddMedia = {},
+                    onRemoveItem = {},
+                    onClearQueue = {},
+                    onUpdateSettings = {},
+                    onAnalyzeTargetSize = {},
+                    onAcceptTargetSize = {},
+                    onDismissTargetSize = {},
+                    onStartCompression = {},
+                    onCancelCompression = {},
+                    onOpenMedia = { _, _ -> },
+                    onShareMedia = { _, _ -> },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        composeRule.onNodeWithTag("compress_target_size_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("compress_target_strategy_automatic").assertIsDisplayed()
+        composeRule.onNodeWithTag("compress_target_strategy_keep_resolution").assertIsDisplayed()
+        composeRule.onNodeWithTag("compress_target_strategy_lock_framerate").assertIsDisplayed()
     }
 }

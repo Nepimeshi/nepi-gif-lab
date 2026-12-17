@@ -848,7 +848,7 @@ class GifToGifRobolectricTest {
         thumb.recycle()
 
         assertEquals("image/gif", insertedValues.first().getAsString(MediaStore.Images.Media.MIME_TYPE))
-        assertEquals("Pictures/Nepi GIF Lab", insertedValues.first().getAsString(MediaStore.Images.Media.RELATIVE_PATH))
+        assertEquals("Pictures/Nepi Media Lab", insertedValues.first().getAsString(MediaStore.Images.Media.RELATIVE_PATH))
         assertTrue("Transparent GIF history thumbnail should be PNG", saved.thumbnailPath?.endsWith(".png") == true)
         assertTrue(File(saved.thumbnailPath!!).exists())
 

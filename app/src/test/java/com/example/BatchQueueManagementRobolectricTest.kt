@@ -56,7 +56,7 @@ class BatchQueueManagementRobolectricTest {
     private fun fakeSaved(name: String, settings: GifConversionSettings) = SavedGifResult(
         contentUri = Uri.parse("content://media/external/images/media/${name.hashCode()}"),
         fileName = "${name.substringBeforeLast('.')}.gif",
-        relativeFolder = "Pictures/Nepi GIF Lab",
+        relativeFolder = "Pictures/Nepi Media Lab",
         thumbnailPath = null,
         stats = EncodedGifStats(
             width = 360,

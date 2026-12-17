@@ -9,7 +9,9 @@ import androidx.room.Query
 import com.example.engine.ColorQualityPreset
 import com.example.engine.DitherMode
 import com.example.engine.GifConversionSettings
+import com.example.engine.OutputFormat
 import com.example.engine.ResolutionPreset
+import com.example.engine.WebPQualityPreset
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "conversion_presets")
@@ -29,7 +31,10 @@ data class ConversionPresetEntity(
     val pingPong: Boolean = false,
     val loopCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val outputFormat: String = OutputFormat.GIF.name,
+    val webpQualityPreset: String = WebPQualityPreset.BALANCED.name,
+    val webpQuality: Int = 75
 ) {
     /**
      * Applies this preset's reusable conversion parameters onto [base] while preserving
@@ -42,6 +47,10 @@ data class ConversionPresetEntity(
             ?: ColorQualityPreset.AUTO
         val dither = DitherMode.entries.firstOrNull { it.name == ditherMode }
             ?: DitherMode.FLOYD_STEINBERG
+        val outFormat = OutputFormat.entries.firstOrNull { it.name == outputFormat }
+            ?: OutputFormat.GIF
+        val wpPreset = WebPQualityPreset.entries.firstOrNull { it.name == webpQualityPreset }
+            ?: WebPQualityPreset.BALANCED
 
         return base.copy(
             resolutionPreset = resPreset,
@@ -54,7 +63,10 @@ data class ConversionPresetEntity(
             speed = speed.coerceIn(0.1f, 4f),
             reverse = reverse,
             pingPong = pingPong,
-            loopCount = loopCount.coerceAtLeast(0)
+            loopCount = loopCount.coerceAtLeast(0),
+            outputFormat = outFormat,
+            webpQualityPreset = wpPreset,
+            webpQuality = webpQuality.coerceIn(0, 100)
         ).sanitized()
     }
 
@@ -68,13 +80,24 @@ data class ConversionPresetEntity(
             else -> r.label
         }
         val fpsLabel = if (useOriginalFps) "Orig FPS" else "${fps.toInt()} FPS"
-        val colorLabel = when (val c = ColorQualityPreset.entries.firstOrNull { it.name == colorQualityPreset }) {
-            ColorQualityPreset.AUTO -> "Auto col"
-            ColorQualityPreset.CUSTOM -> "${customColorCount}c"
-            null -> "Auto col"
-            else -> "${c.colorCount}c"
+        val outFormat = OutputFormat.entries.firstOrNull { it.name == outputFormat } ?: OutputFormat.GIF
+        val qualityPart = if (outFormat == OutputFormat.WEBP) {
+            val wpPreset = WebPQualityPreset.entries.firstOrNull { it.name == webpQualityPreset }
+                ?: WebPQualityPreset.BALANCED
+            when (wpPreset) {
+                WebPQualityPreset.LOSSLESS -> "WebP Lossless"
+                WebPQualityPreset.CUSTOM -> "WebP Q${webpQuality.coerceIn(0, 100)}"
+                else -> "WebP ${wpPreset.shortLabel}"
+            }
+        } else {
+            when (val c = ColorQualityPreset.entries.firstOrNull { it.name == colorQualityPreset }) {
+                ColorQualityPreset.AUTO -> "Auto col"
+                ColorQualityPreset.CUSTOM -> "${customColorCount}c"
+                null -> "Auto col"
+                else -> "${c.colorCount}c"
+            }
         }
-        return "$resLabel · $fpsLabel · $colorLabel"
+        return "$resLabel · $fpsLabel · $qualityPart"
     }
 
     companion object {
@@ -100,7 +123,10 @@ data class ConversionPresetEntity(
                 pingPong = clean.pingPong,
                 loopCount = clean.loopCount,
                 createdAtMillis = nowMillis,
-                updatedAtMillis = nowMillis
+                updatedAtMillis = nowMillis,
+                outputFormat = clean.outputFormat.name,
+                webpQualityPreset = clean.webpQualityPreset.name,
+                webpQuality = clean.webpQuality
             )
         }
     }

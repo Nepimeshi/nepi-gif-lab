@@ -1035,7 +1035,7 @@ class AnimatedWebPRobolectricTest {
         val result = SavedGifResult(
             contentUri = Uri.parse("content://media/external/images/media/202"),
             fileName = "NepiGifLab_sunset_20261125.webp",
-            relativeFolder = "Pictures/Nepi GIF Lab",
+            relativeFolder = "Pictures/Nepi Media Lab",
             thumbnailPath = null,
             stats = EncodedGifStats(
                 width = 480,
@@ -1391,6 +1391,83 @@ class AnimatedWebPRobolectricTest {
             sinkFile.parentFile?.mkdirs()
             if (!sinkFile.exists()) sinkFile.createNewFile()
             return ParcelFileDescriptor.open(sinkFile, ParcelFileDescriptor.MODE_READ_WRITE)
+        }
+    }
+
+    @Test
+    fun `animated WebP input parses frame descriptors and converts to valid GIF89a`() = runBlocking {
+        // Build a 2-frame animated WebP with valid RIFF/VP8X/ANIM/ANMF/VP8L chunks
+        val body = ByteArrayOutputStream()
+        fun writeChunk(out: ByteArrayOutputStream, tag: String, data: ByteArray) {
+            out.write(tag.toByteArray(Charsets.US_ASCII))
+            out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(data.size).array())
+            out.write(data)
+            if ((data.size and 1) == 1) out.write(0)
+        }
+
+        val vp8x = ByteArray(10)
+        vp8x[0] = 0x12 // ANIM + ALPH
+        vp8x[4] = 15; vp8x[7] = 15 // 16x16
+        writeChunk(body, "VP8X", vp8x)
+
+        val anim = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putShort(0).array()
+        writeChunk(body, "ANIM", anim)
+
+        listOf(80, 120).forEachIndexed { idx, delayMs ->
+            val anmf = ByteArrayOutputStream()
+            val header = ByteArray(16)
+            header[6] = 15; header[9] = 15 // 16x16
+            header[12] = delayMs.toByte()
+            header[15] = 0x02 // no-blend, dispose=0
+            anmf.write(header)
+
+            val vp8l = ByteArray(32) { ((it + idx) and 0xFF).toByte() }
+            vp8l[0] = 0x2F
+            val bits = (15 and 0x3FFF) or ((15 and 0x3FFF) shl 14) or (1 shl 28)
+            vp8l[1] = (bits and 0xFF).toByte()
+            vp8l[2] = ((bits ushr 8) and 0xFF).toByte()
+            vp8l[3] = ((bits ushr 16) and 0xFF).toByte()
+            vp8l[4] = ((bits ushr 24) and 0xFF).toByte()
+            writeChunk(anmf, "VP8L", vp8l)
+
+            writeChunk(body, "ANMF", anmf.toByteArray())
+        }
+
+        val bodyBytes = body.toByteArray()
+        val webpFile = tempFile("input_anim.webp")
+        FileOutputStream(webpFile).use { fos ->
+            fos.write("RIFF".toByteArray(Charsets.US_ASCII))
+            fos.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(4 + bodyBytes.size).array())
+            fos.write("WEBP".toByteArray(Charsets.US_ASCII))
+            fos.write(bodyBytes)
+        }
+
+        val gifOut = tempFile("converted_from_webp.gif")
+        com.example.engine.AnimatedWebPFrameSource.openFile(webpFile).use { src ->
+            assertEquals(MediaInputType.WEBP, src.metadata.inputType)
+            assertTrue(src.metadata.isWebPInput)
+            assertEquals(16, src.metadata.orientedWidth)
+            assertEquals(16, src.metadata.orientedHeight)
+            assertEquals(listOf(80, 120), src.metadata.frameDelaysMs)
+
+            val stats = com.example.engine.GifConversionEngine.encodeToFile(
+                frameSource = src,
+                settings = GifConversionSettings(
+                    outputFormat = OutputFormat.GIF,
+                    resolutionPreset = ResolutionPreset.ORIGINAL,
+                    useOriginalFps = true,
+                    optimizeOutput = false
+                ),
+                outputFile = gifOut
+            )
+            assertEquals(OutputFormat.GIF, stats.outputFormat)
+            assertTrue(gifOut.exists() && gifOut.length() > 14L)
+        }
+
+        com.example.engine.AnimatedGifFrameSource.openFile(gifOut).use { verifiedGif ->
+            assertEquals(MediaInputType.GIF, verifiedGif.metadata.inputType)
+            assertEquals(2, verifiedGif.frames.size)
+            assertEquals(listOf(80, 120), verifiedGif.metadata.frameDelaysMs)
         }
     }
 }

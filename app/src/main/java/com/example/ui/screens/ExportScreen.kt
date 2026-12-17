@@ -208,13 +208,14 @@ fun ExportScreen(
                         "converting" -> {
                             val converting = state as? ExportUiState.Converting ?: return@Column
                             val progress = converting.progress
-                            val clampedTarget = progress.percent.coerceIn(0f, 0.99f)
+                            val safePercent = if (progress.percent.isFinite()) progress.percent.coerceIn(0f, 0.99f) else 0f
                             val animatedProgress by animateFloatAsState(
-                                targetValue = clampedTarget,
+                                targetValue = safePercent,
                                 animationSpec = studioTween(220, reducedMotion),
                                 label = "exportProgress"
                             )
-                            val pctInt = (animatedProgress * 100f).roundToInt().coerceIn(0, 99)
+                            val safeAnimated = if (animatedProgress.isFinite()) animatedProgress else 0f
+                            val pctInt = (safeAnimated * 100f).roundToInt().coerceIn(0, 99)
 
                             Spacer(Modifier.height(32.dp))
 
@@ -234,8 +235,8 @@ fun ExportScreen(
                                     )
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            text = if (clampedTarget > 0f) "$pctInt%" else "Working…",
-                                            style = if (clampedTarget > 0f) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleLarge,
+                                            text = if (safePercent > 0f) "$pctInt%" else "Working…",
+                                            style = if (safePercent > 0f) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleLarge,
                                             color = colors.onBackground
                                         )
                                         if (progress.totalFrames > 0) {

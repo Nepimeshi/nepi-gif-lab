@@ -23,6 +23,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -783,10 +784,213 @@ data class AnimatedWebPInfo(
 object AnimatedWebPInspector {
 
     fun inspect(file: File): AnimatedWebPInfo {
-        if (!file.exists() || file.length() < 20L) {
-            throw IOException("Animated WebP file is missing or truncated (${file.length()} bytes).")
+        val fileLen = file.length()
+        if (!file.exists() || fileLen < 20L) {
+            throw IOException("Animated WebP file is missing or truncated ($fileLen bytes).")
         }
-        return inspect(file.readBytes())
+        return RandomAccessFile(file, "r").use { raf ->
+            val hdr = ByteArray(12)
+            raf.readFully(hdr)
+            val riff = String(hdr, 0, 4, Charsets.US_ASCII)
+            val webp = String(hdr, 8, 4, Charsets.US_ASCII)
+            if (riff != "RIFF" || webp != "WEBP") {
+                throw IOException("Invalid WebP header: expected RIFF/WEBP, got $riff/$webp.")
+            }
+
+            val hdrBb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            val declaredRiffSize = hdrBb.getInt(4).toLong() and 0xFFFFFFFFL
+            var riffSizeValid = declaredRiffSize == (fileLen - 8L)
+            var reservedBitsZero = true
+            var paddingValid = true
+            var hasUnknownOrMetadataChunks = false
+            var framePayloadsValid = true
+
+            var offset = 12L
+            val riffEnd = minOf(fileLen, 8L + declaredRiffSize)
+            var canvasW = 0
+            var canvasH = 0
+            var hasAnim = false
+            var hasAlpha = false
+            var bgColor = 0
+            var loopCount = 0
+            val frames = ArrayList<AnimatedWebPFrameInfo>()
+
+            val chunkHdr = ByteArray(8)
+            val smallBuf = ByteArray(16)
+            val subHdr = ByteArray(8)
+            val frameHdr = ByteArray(10)
+
+            while (offset + 8L <= riffEnd) {
+                raf.seek(offset)
+                raf.readFully(chunkHdr)
+                val fourCc = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                val chunkSize = ByteBuffer.wrap(chunkHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val chunkSizeLong = chunkSize.toLong()
+                val dataStart = offset + 8L
+                val dataEnd = dataStart + chunkSizeLong
+                val pad = chunkSizeLong and 1L
+                if (chunkSize < 0 || dataEnd > riffEnd) {
+                    throw IOException("Truncated WebP chunk '$fourCc' at offset $offset.")
+                }
+                if (pad == 1L && dataEnd < fileLen) {
+                    raf.seek(dataEnd)
+                    if (raf.read() != 0) paddingValid = false
+                }
+
+                when (fourCc) {
+                    "VP8X" -> {
+                        if (chunkSize != 10) throw IOException("Invalid VP8X chunk size: $chunkSize")
+                        raf.seek(dataStart)
+                        raf.readFully(smallBuf, 0, 10)
+                        val flags = smallBuf[0].toInt() and 0xFF
+                        if ((flags and 0xC1) != 0 ||
+                            smallBuf[1].toInt() != 0 ||
+                            smallBuf[2].toInt() != 0 ||
+                            smallBuf[3].toInt() != 0
+                        ) {
+                            reservedBitsZero = false
+                        }
+                        hasAnim = (flags and 0x02) != 0
+                        hasAlpha = (flags and 0x10) != 0
+                        canvasW = readUint24LE(smallBuf, 4) + 1
+                        canvasH = readUint24LE(smallBuf, 7) + 1
+                    }
+
+                    "ANIM" -> {
+                        if (chunkSize != 6) throw IOException("Invalid ANIM chunk size: $chunkSize")
+                        raf.seek(dataStart)
+                        raf.readFully(smallBuf, 0, 6)
+                        val animBb = ByteBuffer.wrap(smallBuf, 0, 6).order(ByteOrder.LITTLE_ENDIAN)
+                        bgColor = animBb.getInt(0)
+                        loopCount = animBb.getShort(4).toInt() and 0xFFFF
+                    }
+
+                    "ANMF" -> {
+                        if (chunkSize < 16) throw IOException("Invalid ANMF chunk size: $chunkSize")
+                        raf.seek(dataStart)
+                        raf.readFully(smallBuf, 0, 16)
+                        val fx = readUint24LE(smallBuf, 0) * 2
+                        val fy = readUint24LE(smallBuf, 3) * 2
+                        val fw = readUint24LE(smallBuf, 6) + 1
+                        val fh = readUint24LE(smallBuf, 9) + 1
+                        val durationMs = readUint24LE(smallBuf, 12)
+                        val flags = smallBuf[15].toInt() and 0xFF
+                        if ((flags and 0xFC) != 0) {
+                            reservedBitsZero = false
+                        }
+                        val disposeBg = (flags and 0x01) != 0
+                        val blendDisabled = (flags and 0x02) != 0
+                        if (canvasW > 0 && canvasH > 0 && (fx + fw > canvasW || fy + fh > canvasH)) {
+                            framePayloadsValid = false
+                        }
+
+                        var subOffset = dataStart + 16L
+                        val subEnd = dataEnd
+                        var foundAlpha = false
+                        var payloadType = ""
+                        var imageSubChunkCount = 0
+                        while (subOffset + 8L <= subEnd) {
+                            raf.seek(subOffset)
+                            raf.readFully(subHdr)
+                            val subFourCc = String(subHdr, 0, 4, Charsets.US_ASCII)
+                            val subSize = ByteBuffer.wrap(subHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            val subSizeLong = subSize.toLong()
+                            val subDataStart = subOffset + 8L
+                            val subDataEnd = subDataStart + subSizeLong
+                            val subPad = subSizeLong and 1L
+                            if (subSize < 0 || subDataEnd > subEnd) {
+                                framePayloadsValid = false
+                                break
+                            }
+                            if (subPad == 1L && subDataEnd < subEnd) {
+                                raf.seek(subDataEnd)
+                                if (raf.read() != 0) paddingValid = false
+                            }
+                            when (subFourCc) {
+                                "ALPH" -> {
+                                    if (imageSubChunkCount > 0 || subSize < 1) {
+                                        framePayloadsValid = false
+                                    }
+                                    foundAlpha = true
+                                }
+
+                                "VP8 " -> {
+                                    payloadType = "VP8"
+                                    imageSubChunkCount++
+                                    val toRead = minOf(subSize, 10)
+                                    if (toRead > 0) {
+                                        raf.seek(subDataStart)
+                                        raf.readFully(frameHdr, 0, toRead)
+                                    }
+                                    if (!isValidVp8SubChunk(frameHdr, 0, subSize, fw, fh)) {
+                                        framePayloadsValid = false
+                                    }
+                                }
+
+                                "VP8L" -> {
+                                    payloadType = "VP8L"
+                                    imageSubChunkCount++
+                                    val toRead = minOf(subSize, 5)
+                                    if (toRead > 0) {
+                                        raf.seek(subDataStart)
+                                        raf.readFully(frameHdr, 0, toRead)
+                                    }
+                                    if (foundAlpha || !isValidVp8lSubChunk(frameHdr, 0, subSize, fw, fh)) {
+                                        framePayloadsValid = false
+                                    }
+                                }
+
+                                else -> {
+                                    hasUnknownOrMetadataChunks = true
+                                }
+                            }
+                            subOffset = subDataEnd + subPad
+                        }
+                        if (subOffset != subEnd || imageSubChunkCount != 1) {
+                            framePayloadsValid = false
+                        }
+                        frames.add(
+                            AnimatedWebPFrameInfo(
+                                x = fx,
+                                y = fy,
+                                width = fw,
+                                height = fh,
+                                durationMs = durationMs,
+                                blendEnabled = !blendDisabled,
+                                disposeToBackground = disposeBg,
+                                hasAlphaChunk = foundAlpha,
+                                payloadChunkType = payloadType
+                            )
+                        )
+                    }
+
+                    else -> {
+                        hasUnknownOrMetadataChunks = true
+                    }
+                }
+
+                offset = dataEnd + pad
+            }
+
+            if (offset != fileLen) {
+                riffSizeValid = false
+            }
+
+            AnimatedWebPInfo(
+                canvasWidth = canvasW,
+                canvasHeight = canvasH,
+                hasAnimationFlag = hasAnim,
+                hasAlphaFlag = hasAlpha,
+                backgroundColor = bgColor,
+                loopCount = loopCount,
+                frames = frames,
+                riffSizeValid = riffSizeValid,
+                reservedBitsZero = reservedBitsZero,
+                paddingValid = paddingValid,
+                hasUnknownOrMetadataChunks = hasUnknownOrMetadataChunks,
+                framePayloadsValid = framePayloadsValid
+            )
+        }
     }
 
     fun inspect(bytes: ByteArray): AnimatedWebPInfo {
@@ -1047,7 +1251,12 @@ object WebPConversionEngine {
             checkAvailableStorage(parent)
         }
 
-        val mediaLabel = if (metadata.isGifInput) "GIF" else "video"
+        val mediaLabel = when (metadata.inputType) {
+            MediaInputType.GIF -> "GIF"
+            MediaInputType.WEBP -> "WebP"
+            MediaInputType.IMAGE -> "photo"
+            MediaInputType.VIDEO -> "video"
+        }
         onProgress(
             ConversionProgress(
                 percent = 0f,
@@ -1204,32 +1413,40 @@ object WebPConversionEngine {
             lastValidFrameBitmap?.let { if (!it.isRecycled) it.recycle() }
         }
 
-        coroutineContext.ensureActive()
-        onProgress(
-            ConversionProgress(
-                percent = 0.96f,
-                currentFrame = totalFrames,
-                totalFrames = totalFrames,
-                stage = "Verifying Animated WebP output…",
-                isIndeterminate = false
+        val info = try {
+            coroutineContext.ensureActive()
+            onProgress(
+                ConversionProgress(
+                    percent = 0.96f,
+                    currentFrame = totalFrames,
+                    totalFrames = totalFrames,
+                    stage = "Verifying Animated WebP output…",
+                    isIndeterminate = false
+                )
             )
-        )
 
-        val info = AnimatedWebPInspector.inspect(outputFile)
-        if (!info.isCompatibilityFirstContainer) {
-            throw IOException(
-                "Animated WebP verification failed: container failed compatibility checks " +
-                    "(valid=${info.isValidAnimatedWebP}, riff=${info.riffSizeValid}, " +
-                    "reserved=${info.reservedBitsZero}, pad=${info.paddingValid}, " +
-                    "fullCanvas=${info.allFramesFullCanvas}, zeroDur=${info.hasZeroDurationFrame}, " +
-                    "extraChunks=${info.hasUnknownOrMetadataChunks}, payloads=${info.framePayloadsValid})."
-            )
-        }
-        if (totalFrames > 1 && !info.hasMultipleFrames) {
-            throw IOException(
-                "Animated WebP verification failed: expected multiple animated frames from $totalFrames input frames, " +
-                    "but container only has ${info.frames.size} frame."
-            )
+            val parsedInfo = AnimatedWebPInspector.inspect(outputFile)
+            if (!parsedInfo.isCompatibilityFirstContainer) {
+                throw IOException(
+                    "Animated WebP verification failed: container failed compatibility checks " +
+                        "(valid=${parsedInfo.isValidAnimatedWebP}, riff=${parsedInfo.riffSizeValid}, " +
+                        "reserved=${parsedInfo.reservedBitsZero}, pad=${parsedInfo.paddingValid}, " +
+                        "fullCanvas=${parsedInfo.allFramesFullCanvas}, zeroDur=${parsedInfo.hasZeroDurationFrame}, " +
+                        "extraChunks=${parsedInfo.hasUnknownOrMetadataChunks}, payloads=${parsedInfo.framePayloadsValid})."
+                )
+            }
+            if (totalFrames > 1 && !parsedInfo.hasMultipleFrames) {
+                throw IOException(
+                    "Animated WebP verification failed: expected multiple animated frames from $totalFrames input frames, " +
+                        "but container only has ${parsedInfo.frames.size} frame."
+                )
+            }
+            parsedInfo
+        } catch (t: Throwable) {
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            throw t
         }
 
         EncodedGifStats(
@@ -1267,7 +1484,7 @@ object WebPConversionEngine {
         try {
             val stat = StatFs(directory.absolutePath)
             val availableBytes = stat.availableBytes
-            if (availableBytes in 1 until MIN_REQUIRED_FREE_BYTES) {
+            if (availableBytes in 1L until MIN_REQUIRED_FREE_BYTES) {
                 throw IOException(
                     "Insufficient storage space (${StudioFormatters.formatFileSize(availableBytes)} free). " +
                         "Please free up at least 16 MB and try again."
@@ -1407,7 +1624,18 @@ object WebPSizeEstimator {
                 var ts = 0L
                 for ((bmp, delayMs) in decodedFrames) {
                     coroutineContext.ensureActive()
-                    session.addFrame(ts, bmp)
+                    session.addFrame(
+                        timestampMs = ts,
+                        bitmap = bmp,
+                        shouldContinue = {
+                            try {
+                                coroutineContext.ensureActive()
+                                true
+                            } catch (_: CancellationException) {
+                                false
+                            }
+                        }
+                    )
                     ts += delayMs.toLong().coerceAtLeast(10L)
                 }
                 session.assemble(ts.coerceAtLeast(20L), trialFile)

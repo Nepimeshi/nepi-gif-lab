@@ -42,7 +42,11 @@ data class ConversionHistoryEntity(
 
     val parsedSourceInputType: MediaInputType
         get() = MediaInputType.entries.firstOrNull { it.name == sourceInputType }
-            ?: if (sourceVideoName.endsWith(".gif", ignoreCase = true)) MediaInputType.GIF else MediaInputType.VIDEO
+            ?: when {
+                sourceVideoName.endsWith(".gif", ignoreCase = true) -> MediaInputType.GIF
+                sourceVideoName.endsWith(".webp", ignoreCase = true) -> MediaInputType.WEBP
+                else -> MediaInputType.VIDEO
+            }
 
     fun parsedSnapshot(): ConversionHistorySnapshot? =
         ConversionHistorySnapshotCodec.decode(settingsSnapshotJson)
@@ -72,7 +76,7 @@ interface ConversionHistoryDao {
         ConversionPresetEntity::class,
         BatchQueueEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GifStudioDatabase : RoomDatabase() {
@@ -173,6 +177,20 @@ abstract class GifStudioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `conversion_presets` ADD COLUMN `outputFormat` TEXT NOT NULL DEFAULT 'GIF'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `conversion_presets` ADD COLUMN `webpQualityPreset` TEXT NOT NULL DEFAULT 'BALANCED'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `conversion_presets` ADD COLUMN `webpQuality` INTEGER NOT NULL DEFAULT 75"
+                )
+            }
+        }
+
         fun getInstance(context: Context): GifStudioDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -180,7 +198,7 @@ abstract class GifStudioDatabase : RoomDatabase() {
                     GifStudioDatabase::class.java,
                     "gif_studio_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

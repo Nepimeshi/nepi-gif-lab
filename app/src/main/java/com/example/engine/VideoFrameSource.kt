@@ -20,7 +20,9 @@ import kotlin.math.roundToInt
 
 enum class MediaInputType {
     VIDEO,
-    GIF
+    GIF,
+    WEBP,
+    IMAGE
 }
 
 data class VideoMetadata(
@@ -55,6 +57,8 @@ data class VideoMetadata(
 
     val isGifInput: Boolean get() = inputType == MediaInputType.GIF
 
+    val isWebPInput: Boolean get() = inputType == MediaInputType.WEBP
+
     /** True when the video track signals HDR (PQ/HLG) or BT.2020 wide color gamut metadata. */
     val isHdrOrWideGamut: Boolean
         get() = colorTransfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
@@ -78,15 +82,15 @@ interface VideoFrameSource : Closeable {
 }
 
 /**
- * Unified entry point that inspects a [Uri] and opens either [AnimatedGifFrameSource] for GIFs
- * or [AndroidVideoFrameSource] for video files.
+ * Unified entry point that inspects a [Uri] and opens [AnimatedGifFrameSource] for GIFs,
+ * [AnimatedWebPFrameSource] for static/animated WebPs, or [AndroidVideoFrameSource] for videos.
  */
 object MediaFrameSourceOpener {
     fun open(context: Context, uri: Uri): VideoFrameSource {
-        return if (AnimatedGifFrameSource.isGifUri(context, uri)) {
-            AnimatedGifFrameSource.open(context, uri)
-        } else {
-            AndroidVideoFrameSource.open(context, uri)
+        return when {
+            AnimatedGifFrameSource.isGifUri(context, uri) -> AnimatedGifFrameSource.open(context, uri)
+            AnimatedWebPFrameSource.isWebPUri(context, uri) -> AnimatedWebPFrameSource.open(context, uri)
+            else -> AndroidVideoFrameSource.open(context, uri)
         }
     }
 }
@@ -96,8 +100,12 @@ class AndroidVideoFrameSource private constructor(
     private val retriever: MediaMetadataRetriever
 ) : VideoFrameSource {
 
+    @Volatile
+    private var isClosed = false
+
     @Synchronized
     override fun getFrameAtTimeUs(timeUs: Long, maxEdgePx: Int?): Bitmap? {
+        if (isClosed) return null
         val clampedUs = timeUs.coerceIn(0L, (metadata.durationMs * 1000L).coerceAtLeast(0L))
         return if (maxEdgePx != null && maxEdgePx > 0) {
             when {
@@ -155,6 +163,8 @@ class AndroidVideoFrameSource private constructor(
 
     @Synchronized
     override fun close() {
+        if (isClosed) return
+        isClosed = true
         try {
             retriever.release()
         } catch (_: Throwable) {
@@ -570,46 +580,56 @@ object FrameTransformer {
         var current = ensureSrgbArgb8888(source)
         var ownsCurrent = current !== source
 
-        val normRot = ((extraRotationDegrees % 360) + 360) % 360
-        if (normRot != 0) {
-            val rotated = rotateRightAngle(current, normRot)
-            if (ownsCurrent && current !== rotated) current.recycle()
-            current = rotated
-            ownsCurrent = true
-        }
-
-        val c = cropRect.clamped()
-        if (!c.isFullFrame()) {
-            val cropX = (c.left * current.width).roundToInt().coerceIn(0, current.width - 1)
-            val cropY = (c.top * current.height).roundToInt().coerceIn(0, current.height - 1)
-            val cropW = (c.widthFraction * current.width).roundToInt().coerceIn(1, current.width - cropX)
-            val cropH = (c.heightFraction * current.height).roundToInt().coerceIn(1, current.height - cropY)
-            val cropped = Bitmap.createBitmap(current, cropX, cropY, cropW, cropH)
-            if (ownsCurrent && current !== cropped) current.recycle()
-            current = cropped
-            ownsCurrent = true
-        }
-
-        val safeW = targetWidth.coerceAtLeast(2)
-        val safeH = targetHeight.coerceAtLeast(2)
-        if (current.width != safeW || current.height != safeH) {
-            val scaled = try {
-                if (highQualityDownscale) {
-                    scaleBitmapHighQuality(current, safeW, safeH)
-                } else {
-                    Bitmap.createScaledBitmap(current, safeW, safeH, true)
-                }
-            } catch (oom: OutOfMemoryError) {
-                throw IllegalStateException(
-                    "Insufficient device memory to scale frame to ${safeW} × ${safeH} px. Please choose a lower resolution.",
-                    oom
-                )
+        try {
+            val normRot = ((extraRotationDegrees % 360) + 360) % 360
+            if (normRot != 0) {
+                val rotated = rotateRightAngle(current, normRot)
+                if (ownsCurrent && current !== rotated) current.recycle()
+                current = rotated
+                ownsCurrent = true
             }
-            if (ownsCurrent && current !== scaled) current.recycle()
-            return scaled
-        }
 
-        return if (ownsCurrent) current else current.copy(Bitmap.Config.ARGB_8888, false)
+            val c = cropRect.clamped()
+            if (!c.isFullFrame()) {
+                val cropX = (c.left * current.width).roundToInt().coerceIn(0, current.width - 1)
+                val cropY = (c.top * current.height).roundToInt().coerceIn(0, current.height - 1)
+                val cropW = (c.widthFraction * current.width).roundToInt().coerceIn(1, current.width - cropX)
+                val cropH = (c.heightFraction * current.height).roundToInt().coerceIn(1, current.height - cropY)
+                val cropped = Bitmap.createBitmap(current, cropX, cropY, cropW, cropH)
+                if (ownsCurrent && current !== cropped) current.recycle()
+                current = cropped
+                ownsCurrent = true
+            }
+
+            val safeW = targetWidth.coerceAtLeast(2)
+            val safeH = targetHeight.coerceAtLeast(2)
+            if (current.width != safeW || current.height != safeH) {
+                val scaled = try {
+                    if (highQualityDownscale) {
+                        scaleBitmapHighQuality(current, safeW, safeH)
+                    } else {
+                        Bitmap.createScaledBitmap(current, safeW, safeH, true)
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    throw IllegalStateException(
+                        "Insufficient device memory to scale frame to ${safeW} × ${safeH} px. Please choose a lower resolution.",
+                        oom
+                    )
+                }
+                if (ownsCurrent && current !== scaled) current.recycle()
+                ownsCurrent = false
+                return scaled
+            }
+
+            val result = if (ownsCurrent) current else current.copy(Bitmap.Config.ARGB_8888, false)
+            ownsCurrent = false
+            return result
+        } catch (t: Throwable) {
+            if (ownsCurrent && !current.isRecycled) {
+                current.recycle()
+            }
+            throw t
+        }
     }
 
     /**

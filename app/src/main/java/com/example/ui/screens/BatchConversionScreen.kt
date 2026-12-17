@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -61,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +97,7 @@ import com.example.ui.components.StudioHapticEvent
 import com.example.ui.components.StudioIconButton
 import com.example.ui.components.StudioLoadingPill
 import com.example.ui.components.StudioPillButton
+import com.example.ui.components.StudioSelectableChip
 import com.example.ui.components.rememberReducedMotionEnabled
 import com.example.ui.components.studioTween
 import com.example.ui.theme.AccentAmber
@@ -144,6 +147,23 @@ fun BatchConversionScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var editingItemId by remember { mutableStateOf<String?>(null) }
     var editingItemSettings by remember { mutableStateOf<GifConversionSettings?>(null) }
+    val cancelledCount = remember(state.items) {
+        state.items.count { it.status == BatchItemStatus.CANCELLED }
+    }
+
+    LaunchedEffect(state.isRunning) {
+        if (state.isRunning) showSettingsSheet = false
+    }
+    LaunchedEffect(editingItemId, state.items) {
+        val activeId = editingItemId ?: return@LaunchedEffect
+        val target = state.items.firstOrNull { it.id == activeId }
+        if (target == null ||
+            target.status == BatchItemStatus.PROCESSING ||
+            target.status == BatchItemStatus.COMPLETED
+        ) {
+            editingItemId = null
+        }
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -170,9 +190,14 @@ fun BatchConversionScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.onBackground
                 )
+                val statusParts = buildList {
+                    if (state.completedCount > 0) add("${state.completedCount} done")
+                    if (state.failedCount > 0) add("${state.failedCount} failed")
+                    if (cancelledCount > 0) add("$cancelledCount cancelled")
+                }
                 Text(
-                    text = if (state.completedCount > 0) {
-                        "${state.items.size} item(s) in queue · ${state.completedCount} done"
+                    text = if (statusParts.isNotEmpty()) {
+                        "${state.items.size} item(s) in queue · ${statusParts.joinToString(" · ")}"
                     } else {
                         "${state.items.size} item(s) in queue"
                     },
@@ -275,13 +300,14 @@ fun BatchConversionScreen(
                 }
 
                 // Overall Queue Progress Card
-                if (state.isRunning || state.completedCount > 0 || state.failedCount > 0) {
+                if (state.isRunning || state.completedCount > 0 || state.failedCount > 0 || cancelledCount > 0) {
                     item {
                         val reducedMotion = rememberReducedMotionEnabled()
+                        val rawOverall = if (state.overallProgress.isFinite()) state.overallProgress else 0f
                         val targetOverall = if (state.isRunning) {
-                            state.overallProgress.coerceIn(0f, 0.99f)
+                            rawOverall.coerceIn(0f, 0.99f)
                         } else {
-                            state.overallProgress.coerceIn(0f, 1f)
+                            rawOverall.coerceIn(0f, 1f)
                         }
                         val animatedOverall by animateFloatAsState(
                             targetValue = targetOverall,
@@ -291,13 +317,31 @@ fun BatchConversionScreen(
                         val isOverallIndeterminate = state.isRunning &&
                             state.completedCount == 0 &&
                             state.failedCount == 0 &&
-                            state.overallProgress <= 0f &&
+                            rawOverall <= 0f &&
                             state.items.any { it.status == BatchItemStatus.PROCESSING && it.isIndeterminate }
+                        val safeAnimated = if (animatedOverall.isFinite()) animatedOverall else 0f
                         val overallPctInt = if (state.isRunning) {
-                            (animatedOverall * 100f).roundToInt().coerceIn(0, 99)
+                            (safeAnimated * 100f).roundToInt().coerceIn(0, 99)
                         } else {
-                            (animatedOverall * 100f).roundToInt().coerceIn(0, 100)
+                            (safeAnimated * 100f).roundToInt().coerceIn(0, 100)
                         }
+                        val summaryTitle = when {
+                            state.isRunning -> "Converting Queue…"
+                            state.failedCount > 0 -> "Completed with ${state.failedCount} Failed"
+                            cancelledCount > 0 && state.completedCount == 0 -> "Queue Cancelled"
+                            cancelledCount > 0 -> "Partially Completed ($cancelledCount Cancelled)"
+                            else -> "Batch Summary"
+                        }
+                        val summaryAccent = when {
+                            !state.isRunning && state.failedCount > 0 -> colors.error
+                            !state.isRunning && cancelledCount > 0 -> AccentAmber
+                            else -> colors.primary
+                        }
+                        val summaryBreakdown = buildList {
+                            add("${state.completedCount}/${state.items.size} done")
+                            if (state.failedCount > 0) add("${state.failedCount} failed")
+                            if (cancelledCount > 0) add("$cancelledCount cancelled")
+                        }.joinToString(" · ")
                         val shape = RoundedCornerShape(18.dp)
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -313,23 +357,23 @@ fun BatchConversionScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = if (state.isRunning) "Converting Queue…" else "Batch Summary",
+                                    text = summaryTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = colors.onSurface
+                                    color = if (!state.isRunning && state.failedCount > 0) colors.error else colors.onSurface
                                 )
                                 Text(
                                     text = if (isOverallIndeterminate) {
                                         "Preparing… (${state.completedCount}/${state.items.size})"
                                     } else {
-                                        "$overallPctInt% (${state.completedCount}/${state.items.size})"
+                                        "$overallPctInt% · $summaryBreakdown"
                                     },
                                     style = MonoSpecStyle,
-                                    color = colors.primary
+                                    color = summaryAccent
                                 )
                             }
                             if (isOverallIndeterminate) {
                                 LinearProgressIndicator(
-                                    color = colors.primary,
+                                    color = summaryAccent,
                                     trackColor = colors.surfaceContainerHighest,
                                     strokeCap = StrokeCap.Round,
                                     modifier = Modifier
@@ -340,7 +384,7 @@ fun BatchConversionScreen(
                             } else {
                                 LinearProgressIndicator(
                                     progress = { animatedOverall },
-                                    color = colors.primary,
+                                    color = summaryAccent,
                                     trackColor = colors.surfaceContainerHighest,
                                     strokeCap = StrokeCap.Round,
                                     modifier = Modifier
@@ -353,10 +397,10 @@ fun BatchConversionScreen(
                     }
                 }
 
-                // Add More Videos or GIFs dashed button
+                // Add More Videos, GIFs or WebPs dashed button
                 item {
                     StudioDashedButton(
-                        text = if (state.items.isEmpty()) "Select Videos or GIFs" else "Add More Videos or GIFs",
+                        text = if (state.items.isEmpty()) "Select Videos, GIFs or WebPs" else "Add More Videos, GIFs or WebPs",
                         icon = Icons.Rounded.Add,
                         accentColor = colors.secondary,
                         onClick = onAddVideos,
@@ -387,7 +431,7 @@ fun BatchConversionScreen(
                                 color = colors.onSurface
                             )
                             Text(
-                                text = "Pick videos, animated GIFs, or a mix of both to convert with shared or per-item settings and save each separately to Pictures/Nepi GIF Lab.",
+                                text = "Pick videos, animated GIFs, WebPs, or a mix of formats to convert with shared or per-item settings and save each separately to Pictures/Nepi Media Lab.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
@@ -402,8 +446,15 @@ fun BatchConversionScreen(
                             item.status != BatchItemStatus.PROCESSING &&
                             state.items[index + 1].status != BatchItemStatus.PROCESSING
 
+                        val effectiveOutputFormat = (item.customSettings ?: state.sharedSettings).outputFormat
+                        val canQuickToggleFormat =
+                            (item.inputType == MediaInputType.GIF || item.inputType == MediaInputType.WEBP) &&
+                                item.status != BatchItemStatus.PROCESSING &&
+                                item.status != BatchItemStatus.COMPLETED
+
                         BatchQueueRow(
                             item = item,
+                            effectiveOutputFormat = effectiveOutputFormat,
                             canRemove = item.status != BatchItemStatus.PROCESSING,
                             canMoveUp = canMoveUp,
                             canMoveDown = canMoveDown,
@@ -412,6 +463,19 @@ fun BatchConversionScreen(
                             onRemove = { onRemoveItem(item.id) },
                             onRetry = { onRetryItem(item.id) },
                             onCancelItem = { onCancelItem(item.id) },
+                            onQuickToggleFormat = if (canQuickToggleFormat) {
+                                {
+                                    val base = item.customSettings ?: state.sharedSettings
+                                    val nextFormat = if (effectiveOutputFormat == OutputFormat.GIF) {
+                                        OutputFormat.WEBP
+                                    } else {
+                                        OutputFormat.GIF
+                                    }
+                                    onSetItemCustomSettings(item.id, base.copy(outputFormat = nextFormat))
+                                }
+                            } else {
+                                null
+                            },
                             onEditSettings = {
                                 editingItemId = item.id
                                 editingItemSettings = item.customSettings ?: state.sharedSettings
@@ -466,6 +530,17 @@ fun BatchConversionScreen(
                             .fillMaxWidth()
                             .widthIn(max = 620.dp)
                             .testTag("batch_cancel_button")
+                    )
+                } else if (state.items.isEmpty()) {
+                    StudioPillButton(
+                        text = "Add Files to Convert",
+                        icon = Icons.Rounded.Add,
+                        variant = StudioButtonVariant.PRIMARY,
+                        onClick = onAddVideos,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 620.dp)
+                            .testTag("batch_start_button")
                     )
                 } else {
                     val actionableCount = state.items.count { it.status != BatchItemStatus.COMPLETED }
@@ -569,14 +644,16 @@ fun BatchConversionScreen(
                     sourceHeight = targetItem.height.takeIf { it > 0 } ?: 1920,
                     settings = currentPerItem,
                     onUpdateSettings = { transform ->
-                        editingItemSettings = transform(currentPerItem).sanitized()
+                        val base = editingItemSettings ?: currentPerItem
+                        editingItemSettings = transform(base).sanitized()
                     }
                 )
                 ColorAndDitherPanel(
                     settings = currentPerItem,
                     resolvedColorCount = currentPerItem.resolvedColorCount,
                     onUpdateSettings = { transform ->
-                        editingItemSettings = transform(currentPerItem).sanitized()
+                        val base = editingItemSettings ?: currentPerItem
+                        editingItemSettings = transform(base).sanitized()
                     },
                     onResetDefaults = { editingItemSettings = state.sharedSettings }
                 )
@@ -643,6 +720,7 @@ private fun summarizeBatchSettings(s: GifConversionSettings): String {
 @Composable
 private fun BatchQueueRow(
     item: BatchQueueItem,
+    effectiveOutputFormat: OutputFormat,
     canRemove: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -651,6 +729,7 @@ private fun BatchQueueRow(
     onRemove: () -> Unit,
     onRetry: () -> Unit,
     onCancelItem: () -> Unit,
+    onQuickToggleFormat: (() -> Unit)?,
     onEditSettings: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit
@@ -680,8 +759,9 @@ private fun BatchQueueRow(
         animationSpec = studioTween(220, reducedMotion),
         label = "batchRowContainer"
     )
+    val safeItemProgress = if (item.progress.isFinite()) item.progress.coerceIn(0f, 0.99f) else 0f
     val animatedItemProgress by animateFloatAsState(
-        targetValue = item.progress.coerceIn(0f, 0.99f),
+        targetValue = safeItemProgress,
         animationSpec = studioTween(200, reducedMotion),
         label = "batchItemProgress"
     )
@@ -715,12 +795,16 @@ private fun BatchQueueRow(
                     )
                 } else {
                     Icon(
-                        imageVector = if (item.inputType == MediaInputType.GIF) Icons.Rounded.GifBox else Icons.Rounded.VideoLibrary,
+                        imageVector = when (item.inputType) {
+                            MediaInputType.GIF -> Icons.Rounded.GifBox
+                            MediaInputType.WEBP, MediaInputType.IMAGE -> Icons.Rounded.Image
+                            MediaInputType.VIDEO -> Icons.Rounded.VideoLibrary
+                        },
                         contentDescription = null,
                         tint = colors.onSurfaceVariant
                     )
                 }
-                if (item.inputType == MediaInputType.GIF) {
+                if (item.inputType == MediaInputType.GIF || item.inputType == MediaInputType.WEBP) {
                     Surface(
                         color = colors.surface.copy(alpha = 0.82f),
                         shape = RoundedCornerShape(5.dp),
@@ -729,7 +813,7 @@ private fun BatchQueueRow(
                             .padding(2.dp)
                     ) {
                         Text(
-                            text = "GIF",
+                            text = if (item.inputType == MediaInputType.WEBP) "WEBP" else "GIF",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.primary,
                             modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
@@ -826,6 +910,11 @@ private fun BatchQueueRow(
                             )
                         }
                         BatchItemStatus.COMPLETED -> {
+                            val completedFormatLabel = if ((item.savedResult?.stats?.outputFormat ?: effectiveOutputFormat) == OutputFormat.WEBP) {
+                                "WebP"
+                            } else {
+                                "GIF"
+                            }
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = "Completed",
@@ -834,13 +923,13 @@ private fun BatchQueueRow(
                             )
                             StudioIconButton(
                                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = "Open GIF",
+                                contentDescription = "Open $completedFormatLabel",
                                 onClick = onOpen,
                                 size = 34.dp
                             )
                             StudioIconButton(
                                 icon = Icons.Rounded.Share,
-                                contentDescription = "Share GIF",
+                                contentDescription = "Share $completedFormatLabel",
                                 onClick = onShare,
                                 tint = colors.primary,
                                 size = 34.dp
@@ -934,6 +1023,33 @@ private fun BatchQueueRow(
                         }
                     }
                 }
+            }
+        }
+
+        if (onQuickToggleFormat != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val quickTargetLabel = if (effectiveOutputFormat == OutputFormat.GIF) {
+                    "→ WebP"
+                } else {
+                    "→ GIF"
+                }
+                StudioSelectableChip(
+                    label = quickTargetLabel,
+                    selected = item.customSettings != null,
+                    onClick = onQuickToggleFormat,
+                    modifier = Modifier.testTag("batch_quick_format_${item.id}")
+                )
+                Text(
+                    text = "Output: ${effectiveOutputFormat.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

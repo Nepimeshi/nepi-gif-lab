@@ -136,10 +136,15 @@ object GifSizeEstimator {
         val decodedByIndex = LinkedHashMap<Int, Pair<IntArray, Int>>(indicesToDecode.size)
         val accumulator = FrameQuantizer.GlobalPaletteAccumulator()
 
+        val decodeEdge = GifConversionEngine.computeDecodeMaxEdge(
+            metadata = metadata,
+            settings = clean,
+            outputDims = OutputDimensions(analysisW, analysisH)
+        )
         for (frameIdx in indicesToDecode) {
             coroutineContext.ensureActive()
             val item = schedule.frames[frameIdx]
-            val raw = frameSource.getFrameAtTimeUs(item.sourceTimeUs, MAX_ANALYSIS_EDGE * 2) ?: continue
+            val raw = frameSource.getFrameAtTimeUs(item.sourceTimeUs, decodeEdge) ?: continue
             val transformed = try {
                 FrameTransformer.transformFrame(
                     source = raw,

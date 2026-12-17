@@ -105,8 +105,8 @@ class AnimatedGifFrameSource private constructor(
         val imageDataOffset: Long
     )
 
-    private val raf = RandomAccessFile(backingFile, "r")
     private val canvasPixels = IntArray(logicalWidth * logicalHeight)
+    private val raf = RandomAccessFile(backingFile, "r")
     private var previousRectBackup: IntArray? = null
     private var previousRectFrame: GifFrameDescriptor? = null
     private var currentFrameIndex = -1
@@ -548,9 +548,23 @@ class AnimatedGifFrameSource private constructor(
             }
 
             val parsed = scanGifIndex(file)
-            if (parsed.logicalWidth <= 0 || parsed.logicalHeight <= 0 || parsed.frames.isEmpty()) {
+            val safePixelBudgetBytes = minOf(
+                64L * 1024L * 1024L,
+                (Runtime.getRuntime().maxMemory() / 4L).coerceAtLeast(16L * 1024L * 1024L)
+            )
+            val canvasByteCount = parsed.logicalWidth.toLong() * parsed.logicalHeight.toLong() * 4L
+            if (parsed.logicalWidth <= 0 ||
+                parsed.logicalHeight <= 0 ||
+                parsed.frames.isEmpty() ||
+                canvasByteCount <= 0L ||
+                canvasByteCount > safePixelBudgetBytes ||
+                parsed.frames.any { f ->
+                    val frameBytes = f.width.toLong() * f.height.toLong() * 4L
+                    f.width <= 0 || f.height <= 0 || frameBytes <= 0L || frameBytes > safePixelBudgetBytes
+                }
+            ) {
                 throw IllegalArgumentException(
-                    "Invalid or unsupported GIF: no decodable frames found (${parsed.logicalWidth}x${parsed.logicalHeight})."
+                    "Invalid or unsupported GIF: unsafe or empty dimensions (${parsed.logicalWidth}x${parsed.logicalHeight})."
                 )
             }
 

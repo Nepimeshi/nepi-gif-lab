@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ConversionHistoryEntity
 import com.example.data.ConversionHistorySnapshot
+import com.example.engine.GalleryExporter
 import com.example.engine.MediaInputType
 import com.example.engine.NormalizedCropRect
 import com.example.engine.OutputFormat
@@ -186,7 +187,7 @@ fun HistoryScreen(
                         color = colors.onSurface
                     )
                     Text(
-                        text = "Every GIF and Animated WebP you export is saved to Pictures/Nepi GIF Lab and recorded here with its exact conversion settings.",
+                        text = "Every GIF and Animated WebP you export is saved to ${GalleryExporter.GALLERY_FOLDER_DISPLAY} and recorded here with its exact conversion settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -303,7 +304,12 @@ private fun HistoryItemCard(
     }
 
     val directionLabel = snapshot?.directionLabel ?: run {
-        val src = if (entity.parsedSourceInputType == MediaInputType.GIF) "GIF" else "Video"
+        val src = when (entity.parsedSourceInputType) {
+            MediaInputType.GIF -> "GIF"
+            MediaInputType.WEBP -> "WebP"
+            MediaInputType.IMAGE -> "Photo"
+            MediaInputType.VIDEO -> "Video"
+        }
         "$src → ${entity.parsedOutputFormat.shortLabel}"
     }
 
@@ -315,7 +321,7 @@ private fun HistoryItemCard(
             val fps = "${ConversionHistorySnapshot.formatFpsCompact(entity.fps)} FPS"
             val size = StudioFormatters.formatFileSize(entity.fileSizeBytes)
             if (entity.parsedOutputFormat == OutputFormat.WEBP) {
-                "$dims · ${entity.ditherModeName} · $fps" to size
+                "$dims · $fps" to size
             } else {
                 "$dims · $fps · ${entity.colorCount} colors" to "${entity.ditherModeName} · $size"
             }
@@ -334,8 +340,10 @@ private fun HistoryItemCard(
             .testTag("history_card_${entity.id}")
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val thumbModel: Any = entity.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-                ?: Uri.parse(entity.contentUri)
+            val thumbModel: Any = remember(entity.thumbnailPath, entity.contentUri) {
+                entity.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                    ?: Uri.parse(entity.contentUri)
+            }
 
             Box(
                 contentAlignment = Alignment.Center,
@@ -533,8 +541,15 @@ private fun HistoryDetailsBottomSheet(
                     color = colors.primaryContainer,
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    val dir = snapshot?.directionLabel
-                        ?: "${if (entity.parsedSourceInputType == MediaInputType.GIF) "GIF" else "Video"} → ${fmt.shortLabel}"
+                    val dir = snapshot?.directionLabel ?: run {
+                        val src = when (entity.parsedSourceInputType) {
+                            MediaInputType.GIF -> "GIF"
+                            MediaInputType.WEBP -> "WebP"
+                            MediaInputType.IMAGE -> "Photo"
+                            MediaInputType.VIDEO -> "Video"
+                        }
+                        "$src → ${fmt.shortLabel}"
+                    }
                     Text(
                         text = dir,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -575,7 +590,12 @@ private fun HistoryDetailsBottomSheet(
                     accent = AccentBlue,
                     rows = listOf(
                         "File Name" to entity.sourceVideoName.ifBlank { "Unavailable" },
-                        "Input Type" to if (entity.parsedSourceInputType == MediaInputType.GIF) "Animated GIF" else "Video"
+                        "Input Type" to when (entity.parsedSourceInputType) {
+                            MediaInputType.GIF -> "Animated GIF"
+                            MediaInputType.WEBP -> "WebP"
+                            MediaInputType.IMAGE -> "Photo"
+                            MediaInputType.VIDEO -> "Video"
+                        }
                     )
                 )
 
@@ -590,10 +610,10 @@ private fun HistoryDetailsBottomSheet(
                         "Duration" to StudioFormatters.formatDurationShort(entity.durationMs),
                         "Frame Count" to "${entity.frameCount} frames",
                         "File Size" to StudioFormatters.formatFileSize(entity.fileSizeBytes),
-                        "Colors / Mode" to if (fmt == OutputFormat.WEBP) {
-                            entity.ditherModeName
+                        if (fmt == OutputFormat.WEBP) {
+                            "Quality" to "Unavailable"
                         } else {
-                            "${entity.colorCount} colors · ${entity.ditherModeName}"
+                            "Colors / Mode" to "${entity.colorCount} colors · ${entity.ditherModeName}"
                         }
                     )
                 )
@@ -612,7 +632,12 @@ private fun HistoryDetailsBottomSheet(
                     accent = AccentBlue,
                     rows = listOf(
                         "Source File" to snapshot.sourceFileName.ifBlank { entity.sourceVideoName },
-                        "Source Type" to if (snapshot.sourceType == MediaInputType.GIF) "Animated GIF" else "Video",
+                        "Source Type" to when (snapshot.sourceType) {
+                            MediaInputType.GIF -> "Animated GIF"
+                            MediaInputType.WEBP -> "WebP"
+                            MediaInputType.IMAGE -> "Photo"
+                            MediaInputType.VIDEO -> "Video"
+                        },
                         "Source Dimensions" to "${snapshot.sourceWidth} × ${snapshot.sourceHeight} px",
                         "Source Duration" to StudioFormatters.formatDurationShort(snapshot.sourceDurationMs),
                         "Source Frame Rate" to sourceFpsText

@@ -19,12 +19,17 @@ import com.example.data.GifStudioDatabase
 import com.example.data.HistoryRepository
 import com.example.data.PresetRepository
 import com.example.data.UserPreferencesRepository
+import android.media.MediaMetadataRetriever
+import android.provider.OpenableColumns
 import com.example.engine.AspectRatioPreset
 import com.example.engine.BatchEstimateManager
 import com.example.engine.BatchEstimateRequest
 import com.example.engine.BatchItemEstimateState
 import com.example.engine.BatchTotalSizeEstimate
 import com.example.engine.ColorQualityPreset
+import com.example.engine.CompressionMode
+import com.example.engine.CompressionPreviewBitmaps
+import com.example.engine.CompressionPreviewRenderer
 import com.example.engine.ConversionProgress
 import com.example.engine.DitherMode
 import com.example.engine.EncodedGifStats
@@ -34,16 +39,21 @@ import com.example.engine.GifGeometryCalculator
 import com.example.engine.GifSizeEstimator
 import com.example.engine.LiveGifPreviewData
 import com.example.engine.LiveGifPreviewRenderer
+import com.example.engine.MediaCompressionSettings
 import com.example.engine.MediaFrameSourceOpener
 import com.example.engine.MediaInputType
 import com.example.engine.MediaSizeEstimator
+import com.example.engine.MediaTargetSizeOptimizer
 import com.example.engine.NormalizedCropRect
 import com.example.engine.OutputFormat
+import com.example.engine.PhotoCompressionEngine
 import com.example.engine.ResolutionPreset
 import com.example.engine.SavedGifResult
+import com.example.engine.ShareIntentParser
 import com.example.engine.SizeEstimate
 import com.example.engine.TargetFileSizeOptimizer
 import com.example.engine.TargetSizeRecommendation
+import com.example.engine.VideoCompressionEngine
 import com.example.engine.VideoFrameSource
 import com.example.engine.VideoMetadata
 import com.example.engine.WebPQualityPreset
@@ -53,7 +63,12 @@ import com.example.worker.GifConversionWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -152,6 +167,50 @@ data class BatchUiState(
     val totalSizeEstimate: BatchTotalSizeEstimate = BatchTotalSizeEstimate()
 )
 
+enum class CompressItemStatus {
+    QUEUED,
+    PROCESSING,
+    COMPLETED,
+    SKIPPED,
+    FAILED,
+    CANCELLED
+}
+
+data class CompressQueueItem(
+    val id: String = UUID.randomUUID().toString(),
+    val uri: Uri,
+    val displayName: String,
+    val isVideo: Boolean,
+    val originalSizeBytes: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L,
+    val fps: Float = 30f,
+    val status: CompressItemStatus = CompressItemStatus.QUEUED,
+    val progress: Float = 0f,
+    val compressedSizeBytes: Long = 0L,
+    val savedUri: Uri? = null,
+    val savedFileName: String? = null,
+    val savedMimeType: String? = null,
+    val compressedWidth: Int = 0,
+    val compressedHeight: Int = 0,
+    val appliedFormatLabel: String? = null,
+    val appliedSettingsSummary: String? = null,
+    val originalReplaced: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class CompressUiState(
+    val items: List<CompressQueueItem> = emptyList(),
+    val settings: MediaCompressionSettings = MediaCompressionSettings(),
+    val isPreparingQueue: Boolean = false,
+    val isRunning: Boolean = false,
+    val targetSizeRecommendation: MediaTargetSizeOptimizer.TargetSizeRecommendation? = null,
+    val previewItemId: String? = null,
+    val previewBitmaps: CompressionPreviewBitmaps? = null,
+    val isRenderingPreview: Boolean = false
+)
+
 fun computeBatchTotalEstimate(items: List<BatchQueueItem>): BatchTotalSizeEstimate {
     var totalEstBytes = 0L
     var readyCount = 0
@@ -228,7 +287,14 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
     private val _batchState = MutableStateFlow(BatchUiState())
     val batchState: StateFlow<BatchUiState> = _batchState.asStateFlow()
 
-    private val batchThumbCache = mutableMapOf<String, Bitmap>()
+    private val _compressState = MutableStateFlow(CompressUiState())
+    val compressState: StateFlow<CompressUiState> = _compressState.asStateFlow()
+
+    private var compressJob: Job? = null
+    private var compressPreviewJob: Job? = null
+    private var retiredCompressPreview: CompressionPreviewBitmaps? = null
+
+    private val batchThumbCache = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
 
     private val batchEstimateManager = BatchEstimateManager(
         scope = viewModelScope,
@@ -236,6 +302,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         context = appContext
     )
 
+    @Volatile
     private var activeFrameSource: VideoFrameSource? = null
     private var loadVideoJob: Job? = null
     private var estimateJob: Job? = null
@@ -264,9 +331,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val active = infos.firstOrNull {
                     it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
                 }
-                if (active != null && (_exportState.value is ExportUiState.Idle ||
-                        (_exportState.value as? ExportUiState.Converting)?.workId != active.id)
-                ) {
+                if (active != null && _exportState.value is ExportUiState.Idle) {
                     observeSingleExportWork(active.id, estimatedBytes = null)
                 }
             }
@@ -289,7 +354,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val source = activeFrameSource ?: return null
         return withContext(Dispatchers.Default) {
             try {
-                if (source is com.example.engine.AnimatedGifFrameSource) {
+                if (source is com.example.engine.AnimatedGifFrameSource || source is com.example.engine.AnimatedWebPFrameSource) {
                     val nativeBmp = source.getFrameAtTimeUs(timeUs, null) ?: return@withContext null
                     val maxDim = maxOf(nativeBmp.width, nativeBmp.height)
                     if (maxEdgePx > 0 && maxDim > maxEdgePx) {
@@ -329,15 +394,22 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun scheduleDeferredBitmapCleanup(recycleBlock: () -> Unit) {
+        viewModelScope.launch {
+            delay(360L)
+            recycleBlock()
+        }
+    }
+
     fun loadVideoForEditor(uri: Uri) {
         loadVideoJob?.cancel()
         estimateJob?.cancel()
         livePreviewJob?.cancel()
+        targetSizeJob?.cancel()
 
-        // Recycle previous preview bitmaps cleanly
-        _editorState.value.liveGifPreview?.recycleAll()
-        _editorState.value.filmstrip.forEach { if (!it.isRecycled) it.recycle() }
-        activeFrameSource?.close()
+        val stalePreview = _editorState.value.liveGifPreview
+        val staleFilmstrip = _editorState.value.filmstrip
+        val staleSource = activeFrameSource
         activeFrameSource = null
 
         _editorState.update {
@@ -345,6 +417,16 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 isLoadingVideo = true,
                 settings = it.settings
             )
+        }
+
+        scheduleDeferredBitmapCleanup {
+            stalePreview?.recycleAll()
+            staleFilmstrip.forEach { if (!it.isRecycled) it.recycle() }
+        }
+        if (staleSource != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { staleSource.close() }
+            }
         }
 
         loadVideoJob = viewModelScope.launch {
@@ -357,6 +439,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val meta = source.metadata
 
                 val initialSettings = savedSettings.copy(
+                    outputFormat = if (meta.isWebPInput) OutputFormat.GIF else savedSettings.outputFormat,
                     useOriginalFps = true,
                     trimStartMs = 0L,
                     trimEndMs = meta.durationMs,
@@ -430,7 +513,9 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 liveGifPreview = if (state.previewMode == PreviewMode.GIF_PREVIEW) state.liveGifPreview else null
             )
         }
-        stalePreviewToRecycle?.recycleAll()
+        if (stalePreviewToRecycle != null) {
+            scheduleDeferredBitmapCleanup { stalePreviewToRecycle.recycleAll() }
+        }
 
         // Persist non-clip-specific preferences
         viewModelScope.launch {
@@ -480,7 +565,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val meta = state.metadata ?: return
         val trimStart = state.settings.trimStartMs
         val trimEnd = state.settings.trimEndMs.coerceAtLeast(trimStart)
-        val nextPos = if (meta.isGifInput && meta.frameTimestampsUs.isNotEmpty()) {
+        val nextPos = if ((meta.isGifInput || meta.isWebPInput) && meta.frameTimestampsUs.isNotEmpty()) {
             val curUs = state.currentPositionMs * 1000L
             val curIdx = meta.frameTimestampsUs.indexOfLast { it <= curUs }.coerceAtLeast(0)
             val targetIdx = (curIdx + direction).coerceIn(0, meta.frameTimestampsUs.lastIndex)
@@ -494,6 +579,11 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun applyAspectRatioPreset(preset: AspectRatioPreset) {
         val meta = _editorState.value.metadata ?: return
+        if (preset == AspectRatioPreset.FREE) {
+            _editorState.update { it.copy(isCropOverlayVisible = true) }
+            updateEditorSettings { it.copy(aspectRatioPreset = preset) }
+            return
+        }
         val rotated = GifGeometryCalculator.rotatedDimensions(
             meta.orientedWidth,
             meta.orientedHeight,
@@ -504,6 +594,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
             sourceHeight = rotated.height,
             targetRatio = preset.ratio
         )
+        _editorState.update { it.copy(isCropOverlayVisible = true) }
         updateEditorSettings { it.copy(aspectRatioPreset = preset, cropRect = rect) }
     }
 
@@ -538,7 +629,9 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 liveGifPreview = if (state.previewMode == PreviewMode.GIF_PREVIEW) state.liveGifPreview else null
             )
         }
-        stalePreview?.recycleAll()
+        if (stalePreview != null) {
+            scheduleDeferredBitmapCleanup { stalePreview.recycleAll() }
+        }
         _batchState.update { it.copy(sharedSettings = GifConversionSettings.DEFAULT) }
         syncBatchEstimates()
         if (meta != null) {
@@ -593,7 +686,10 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Target File Size Recommendations ---
 
-    fun analyzeTargetFileSize(targetBytes: Long) {
+    fun analyzeTargetFileSize(
+        targetBytes: Long,
+        strategy: com.example.engine.TargetSizeStrategy = com.example.engine.TargetSizeStrategy.AUTOMATIC
+    ) {
         val source = activeFrameSource ?: return
         targetSizeJob?.cancel()
         val currentSettings = _editorState.value.settings
@@ -609,7 +705,9 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 val recommendation = TargetFileSizeOptimizer.analyze(
                     frameSource = source,
                     currentSettings = currentSettings,
-                    targetBytes = targetBytes
+                    targetBytes = targetBytes,
+                    context = appContext,
+                    strategy = strategy
                 )
                 _editorState.update {
                     it.copy(
@@ -865,10 +963,10 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             batchQueueRepo.allItems.collect { entities ->
                 val activeIds = entities.map { it.id }.toSet()
-                // Evict stale thumbnails cleanly
+                // Evict stale cache references cleanly without synchronous recycle() during draw
                 val staleKeys = batchThumbCache.keys.filter { it !in activeIds }
                 staleKeys.forEach { key ->
-                    batchThumbCache.remove(key)?.let { if (!it.isRecycled) it.recycle() }
+                    batchThumbCache.remove(key)
                 }
 
                 val estimateMap = batchEstimateManager.estimates.value
@@ -1029,6 +1127,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         _batchState.update { it.copy(isPreparingQueue = true, isCancelled = false) }
         viewModelScope.launch {
             try {
+                val pendingThumbs = ArrayList<Pair<String, Bitmap>>(uris.size)
                 val entities = withContext(Dispatchers.IO) {
                     val thumbDir = File(appContext.cacheDir, "batch_thumbs").apply { mkdirs() }
                     uris.map { uri ->
@@ -1037,14 +1136,15 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                             MediaFrameSourceOpener.open(appContext, uri).use { src ->
                                 val thumb = src.getFrameAtTimeUs(0L, 180)
                                 val thumbPath = thumb?.let { bmp ->
-                                    batchThumbCache[itemId] = bmp
                                     val thumbFile = File(thumbDir, "$itemId.jpg")
-                                    runCatching {
+                                    val savedPath = runCatching {
                                         thumbFile.outputStream().use { out ->
                                             bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
                                         }
                                         thumbFile.absolutePath
                                     }.getOrNull()
+                                    pendingThumbs.add(itemId to bmp)
+                                    savedPath
                                 }
                                 BatchQueueEntity(
                                     id = itemId,
@@ -1079,6 +1179,9 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 withContext(Dispatchers.IO) {
                     batchQueueRepo.appendItems(entities)
+                }
+                pendingThumbs.forEach { (id, bmp) ->
+                    batchThumbCache[id] = bmp
                 }
             } finally {
                 _batchState.update { it.copy(isPreparingQueue = false) }
@@ -1205,6 +1308,457 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // --- Compression Actions (Photo & Video Lossless/Lossy) ---
+
+    fun addCompressItems(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        addTypedCompressItems(uris.map { it to null })
+    }
+
+    fun addTypedCompressItems(itemsWithTypes: List<Pair<Uri, MediaInputType?>>) {
+        if (itemsWithTypes.isEmpty()) return
+        viewModelScope.launch {
+            _compressState.update { it.copy(isPreparingQueue = true) }
+            val prepared = withContext(Dispatchers.IO) {
+                itemsWithTypes.mapNotNull { (uri, knownType) ->
+                    runCatching { buildCompressQueueItem(uri, knownType) }.getOrNull()
+                }
+            }
+            _compressState.update { current ->
+                val existingUris = current.items.map { it.uri.toString() }.toSet()
+                val uniqueNew = prepared.filter { it.uri.toString() !in existingUris }
+                val updatedItems = current.items + uniqueNew
+                val activePreviewId = current.previewItemId?.takeIf { id -> updatedItems.any { it.id == id } }
+                    ?: updatedItems.firstOrNull()?.id
+                current.copy(
+                    items = updatedItems,
+                    isPreparingQueue = false,
+                    previewItemId = activePreviewId
+                )
+            }
+            scheduleCompressPreview(debounceMs = 40L)
+        }
+    }
+
+    private fun buildCompressQueueItem(uri: Uri, knownType: MediaInputType?): CompressQueueItem {
+        val detectedType = knownType ?: ShareIntentParser.detectSupportedMediaType(appContext, uri)
+        val isVideo = detectedType == MediaInputType.VIDEO
+        val originalSize = PhotoCompressionEngine.queryUriSizeBytes(appContext, uri)
+        var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: if (isVideo) "video.mp4" else "photo.jpg"
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) {
+                    c.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+            }
+        }
+
+        var w = 0
+        var h = 0
+        var durationMs = 0L
+        var fps = 30f
+
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(appContext, uri)
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                w = if (rot == 90 || rot == 270) rawH else rawW
+                h = if (rot == 90 || rot == 270) rawW else rawH
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val capturedFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                if (capturedFps != null && capturedFps > 1f) fps = capturedFps
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                    w = opts.outWidth.coerceAtLeast(0)
+                    h = opts.outHeight.coerceAtLeast(0)
+                }
+            }
+        }
+
+        return CompressQueueItem(
+            uri = uri,
+            displayName = displayName,
+            isVideo = isVideo,
+            originalSizeBytes = originalSize,
+            width = w,
+            height = h,
+            durationMs = durationMs,
+            fps = fps
+        )
+    }
+
+    fun removeCompressItem(id: String) {
+        _compressState.update { state ->
+            val remaining = state.items.filterNot { it.id == id }
+            val nextPreviewId = if (state.previewItemId == id) remaining.firstOrNull()?.id else state.previewItemId
+            state.copy(items = remaining, previewItemId = nextPreviewId)
+        }
+        scheduleCompressPreview(debounceMs = 40L)
+    }
+
+    fun clearCompressQueue() {
+        cancelCompression()
+        compressPreviewJob?.cancel()
+        val stalePreview = _compressState.value.previewBitmaps
+        _compressState.update {
+            it.copy(
+                items = emptyList(),
+                targetSizeRecommendation = null,
+                previewItemId = null,
+                previewBitmaps = null,
+                isRenderingPreview = false
+            )
+        }
+        val staleRetired = retiredCompressPreview
+        retiredCompressPreview = null
+        scheduleDeferredBitmapCleanup {
+            stalePreview?.recycleAll()
+            staleRetired?.recycleAll()
+        }
+    }
+
+    fun selectCompressPreviewItem(id: String) {
+        if (_compressState.value.previewItemId == id) return
+        _compressState.update { it.copy(previewItemId = id) }
+        scheduleCompressPreview(debounceMs = 20L)
+    }
+
+    fun updateCompressSettings(transform: (MediaCompressionSettings) -> MediaCompressionSettings) {
+        _compressState.update { state ->
+            state.copy(
+                settings = transform(state.settings).sanitized(),
+                targetSizeRecommendation = null,
+                items = state.items.map { item ->
+                    if (item.status == CompressItemStatus.SKIPPED) {
+                        item.copy(status = CompressItemStatus.QUEUED, errorMessage = null)
+                    } else item
+                }
+            )
+        }
+        scheduleCompressPreview(debounceMs = 160L)
+    }
+
+    fun analyzeCompressTargetSize(
+        targetBytes: Long,
+        strategy: com.example.engine.TargetSizeStrategy = com.example.engine.TargetSizeStrategy.AUTOMATIC
+    ) {
+        val state = _compressState.value
+        val items = state.items
+        val sampleVideo = items.firstOrNull { it.isVideo }
+        val samplePhoto = items.firstOrNull { !it.isVideo }
+
+        val rec = when {
+            sampleVideo != null -> MediaTargetSizeOptimizer.recommendForVideo(
+                sourceWidth = sampleVideo.width.takeIf { it > 0 } ?: 1280,
+                sourceHeight = sampleVideo.height.takeIf { it > 0 } ?: 720,
+                sourceFps = sampleVideo.fps.takeIf { it > 0f } ?: 30f,
+                durationMs = sampleVideo.durationMs.takeIf { it > 0L } ?: 5000L,
+                targetBytes = targetBytes,
+                preferredPhotoFormat = state.settings.photoFormat,
+                videoCodec = state.settings.videoCodec,
+                strategy = strategy
+            )
+            samplePhoto != null -> MediaTargetSizeOptimizer.recommendForPhoto(
+                sourceWidth = samplePhoto.width.takeIf { it > 0 } ?: 1920,
+                sourceHeight = samplePhoto.height.takeIf { it > 0 } ?: 1080,
+                sourceSizeBytes = samplePhoto.originalSizeBytes,
+                targetBytes = targetBytes,
+                preferredFormat = state.settings.photoFormat,
+                strategy = strategy
+            )
+            else -> MediaTargetSizeOptimizer.recommendForVideo(
+                sourceWidth = 1280,
+                sourceHeight = 720,
+                sourceFps = 30f,
+                durationMs = 5000L,
+                targetBytes = targetBytes,
+                preferredPhotoFormat = state.settings.photoFormat,
+                videoCodec = state.settings.videoCodec,
+                strategy = strategy
+            )
+        }
+        _compressState.update { it.copy(targetSizeRecommendation = rec) }
+    }
+
+    fun acceptCompressTargetSize() {
+        val rec = _compressState.value.targetSizeRecommendation ?: return
+        _compressState.update { state ->
+            state.copy(
+                settings = rec.settings.sanitized(),
+                targetSizeRecommendation = null,
+                items = state.items.map { item ->
+                    if (item.status == CompressItemStatus.SKIPPED) {
+                        item.copy(status = CompressItemStatus.QUEUED, progress = 0f, errorMessage = null)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+        scheduleCompressPreview(debounceMs = 40L)
+    }
+
+    private fun scheduleCompressPreview(debounceMs: Long = 160L) {
+        compressPreviewJob?.cancel()
+        val state = _compressState.value
+        val targetItem = state.items.firstOrNull { it.id == state.previewItemId }
+            ?: state.items.firstOrNull()
+        if (targetItem == null) {
+            _compressState.update { it.copy(previewBitmaps = null, isRenderingPreview = false) }
+            return
+        }
+        val settingsSnapshot = state.settings.sanitized()
+        compressPreviewJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            _compressState.update { it.copy(isRenderingPreview = true) }
+            val rendered = runCatching {
+                CompressionPreviewRenderer.renderPreview(
+                    context = appContext,
+                    itemId = targetItem.id,
+                    uri = targetItem.uri,
+                    isVideo = targetItem.isVideo,
+                    sourceWidth = targetItem.width,
+                    sourceHeight = targetItem.height,
+                    durationMs = targetItem.durationMs,
+                    settings = settingsSnapshot
+                )
+            }.getOrNull()
+
+            var previousToRetire: CompressionPreviewBitmaps? = null
+            _compressState.update { current ->
+                previousToRetire = current.previewBitmaps
+                current.copy(
+                    previewItemId = targetItem.id,
+                    previewBitmaps = rendered ?: current.previewBitmaps,
+                    isRenderingPreview = false
+                )
+            }
+            if (previousToRetire != null && previousToRetire !== rendered) {
+                retiredCompressPreview?.recycleAll()
+                retiredCompressPreview = previousToRetire
+            }
+        }
+    }
+
+    fun dismissCompressTargetSize() {
+        _compressState.update { it.copy(targetSizeRecommendation = null) }
+    }
+
+    fun startCompression() {
+        val current = _compressState.value
+        if (current.isRunning || current.items.isEmpty()) return
+
+        compressJob?.cancel()
+        compressJob = viewModelScope.launch {
+            _compressState.update { state ->
+                state.copy(
+                    isRunning = true,
+                    items = state.items.map { item ->
+                        if (item.status == CompressItemStatus.FAILED ||
+                            item.status == CompressItemStatus.CANCELLED ||
+                            item.status == CompressItemStatus.SKIPPED
+                        ) {
+                            item.copy(status = CompressItemStatus.QUEUED, progress = 0f, errorMessage = null)
+                        } else item
+                    }
+                )
+            }
+
+            try {
+                val snapshotItems = _compressState.value.items.filter {
+                    it.status != CompressItemStatus.COMPLETED && it.status != CompressItemStatus.SKIPPED
+                }
+                val settings = _compressState.value.settings.sanitized()
+                val photoItems = snapshotItems.filter { !it.isVideo }
+                val videoItems = snapshotItems.filter { it.isVideo }
+
+                // Process photos in parallel (up to 3 workers) for fast batch throughput
+                if (photoItems.isNotEmpty()) {
+                    val photoSemaphore = Semaphore(permits = 3)
+                    coroutineScope {
+                        for (item in photoItems) {
+                            launch {
+                                photoSemaphore.withPermit {
+                                    compressSingleItem(item, settings)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Process videos sequentially to respect single hardware MediaCodec session limits
+                for (item in videoItems) {
+                    compressSingleItem(item, settings)
+                }
+            } finally {
+                _compressState.update { it.copy(isRunning = false) }
+            }
+        }
+    }
+
+    private suspend fun compressSingleItem(
+        item: CompressQueueItem,
+        settings: MediaCompressionSettings
+    ) {
+        updateCompressItem(item.id) {
+            it.copy(status = CompressItemStatus.PROCESSING, progress = 0f, errorMessage = null)
+        }
+
+        val tempDir = File(appContext.cacheDir, "compress_tmp").apply { mkdirs() }
+        val ext = if (item.isVideo) "mp4" else {
+            if (settings.mode == CompressionMode.LOSSLESS) "webp" else settings.photoFormat.extension
+        }
+        val tempOut = File(tempDir, "cmp_${item.id}.$ext")
+        var actualOutputFile: File? = null
+
+        try {
+            val result = if (item.isVideo) {
+                VideoCompressionEngine.compressVideo(
+                    context = appContext,
+                    uri = item.uri,
+                    settings = settings,
+                    outputFile = tempOut,
+                    onProgress = { p ->
+                        updateCompressItem(item.id) { it.copy(progress = p) }
+                    }
+                )
+            } else {
+                PhotoCompressionEngine.compressPhoto(
+                    context = appContext,
+                    uri = item.uri,
+                    settings = settings,
+                    outputFile = tempOut
+                )
+            }
+            actualOutputFile = result.outputFile
+
+            if (result.skippedAlreadyOptimal) {
+                updateCompressItem(item.id) {
+                    it.copy(
+                        status = CompressItemStatus.SKIPPED,
+                        progress = 1f,
+                        originalSizeBytes = if (result.originalSizeBytes > 0L) result.originalSizeBytes else it.originalSizeBytes,
+                        errorMessage = "Already smaller than compressed output — skipped"
+                    )
+                }
+                return
+            }
+
+            val (savedUri, savedName) = GalleryExporter.saveCompressedMediaToGallery(
+                context = appContext,
+                tempFile = result.outputFile,
+                sourceName = item.displayName,
+                mimeType = result.mimeType,
+                isVideo = item.isVideo
+            )
+
+            val formatLabel = result.actualFormatLabel ?: if (item.isVideo) {
+                if (settings.mode == CompressionMode.LOSSLESS) {
+                    "Lossless MP4 (Remux)"
+                } else {
+                    "${settings.videoCodec.label} · MP4"
+                }
+            } else {
+                if (settings.mode == CompressionMode.LOSSLESS) {
+                    if (result.mimeType == "image/png") "PNG Lossless" else "WebP Lossless"
+                } else {
+                    "${settings.photoFormat.label} (Lossy)"
+                }
+            }
+            val settingsSummary = if (settings.mode == CompressionMode.LOSSLESS) {
+                if (result.usedLossyFallback) {
+                    "Visually lossless · Original resolution"
+                } else {
+                    "Lossless · Original resolution"
+                }
+            } else if (item.isVideo) {
+                val fpsLabel = if (settings.useOriginalFps) "Original FPS" else "${settings.targetFps.toInt()} FPS"
+                "${settings.resolution.label} · $fpsLabel · ${settings.qualityPercent}% quality"
+            } else {
+                "${settings.resolution.label} · ${settings.qualityPercent}% quality"
+            }
+
+            updateCompressItem(item.id) {
+                it.copy(
+                    status = CompressItemStatus.COMPLETED,
+                    progress = 1f,
+                    originalSizeBytes = if (result.originalSizeBytes > 0L) result.originalSizeBytes else it.originalSizeBytes,
+                    compressedSizeBytes = result.compressedSizeBytes,
+                    savedUri = savedUri,
+                    savedFileName = savedName,
+                    savedMimeType = result.mimeType,
+                    compressedWidth = result.width,
+                    compressedHeight = result.height,
+                    appliedFormatLabel = formatLabel,
+                    appliedSettingsSummary = settingsSummary,
+                    originalReplaced = false
+                )
+            }
+        } catch (ce: CancellationException) {
+            updateCompressItem(item.id) {
+                it.copy(status = CompressItemStatus.CANCELLED, progress = 0f)
+            }
+            throw ce
+        } catch (t: Throwable) {
+            updateCompressItem(item.id) {
+                it.copy(
+                    status = CompressItemStatus.FAILED,
+                    progress = 0f,
+                    errorMessage = t.message ?: "Compression failed"
+                )
+            }
+        } finally {
+            runCatching { tempOut.delete() }
+            actualOutputFile?.let { extra ->
+                if (extra != tempOut) runCatching { extra.delete() }
+            }
+        }
+    }
+
+    fun cancelCompression() {
+        compressJob?.cancel()
+        compressJob = null
+        _compressState.update { state ->
+            state.copy(
+                isRunning = false,
+                items = state.items.map {
+                    if (it.status == CompressItemStatus.PROCESSING) {
+                        it.copy(status = CompressItemStatus.CANCELLED, progress = 0f)
+                    } else it
+                }
+            )
+        }
+    }
+
+    fun markOriginalsReplaced(itemIds: List<String>) {
+        if (itemIds.isEmpty()) return
+        val idSet = itemIds.toSet()
+        _compressState.update { state ->
+            state.copy(
+                items = state.items.map { item ->
+                    if (item.id in idSet) item.copy(originalReplaced = true) else item
+                }
+            )
+        }
+    }
+
+    private fun updateCompressItem(id: String, transform: (CompressQueueItem) -> CompressQueueItem) {
+        _compressState.update { state ->
+            state.copy(items = state.items.map { if (it.id == id) transform(it) else it })
+        }
+    }
+
     // --- History Actions ---
 
     fun deleteHistoryItem(item: ConversionHistoryEntity, alsoDeleteGalleryFile: Boolean) {
@@ -1229,6 +1783,10 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         _editorState.value.filmstrip.forEach { if (!it.isRecycled) it.recycle() }
         batchThumbCache.values.forEach { bmp -> if (!bmp.isRecycled) bmp.recycle() }
         batchThumbCache.clear()
+        compressPreviewJob?.cancel()
+        _compressState.value.previewBitmaps?.recycleAll()
+        retiredCompressPreview?.recycleAll()
+        retiredCompressPreview = null
         activeFrameSource?.close()
     }
 }

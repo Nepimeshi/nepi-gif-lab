@@ -83,31 +83,46 @@ class GifConversionWorker(
                     trimEndMs = if (settings.trimEndMs > 0L) settings.trimEndMs else source.metadata.durationMs
                 )
 
+                var lastUpdateMs = 0L
+                var lastPctInt = -1
+                var lastIndeterminate: Boolean? = null
                 val progressCallback: (com.example.engine.ConversionProgress) -> Unit = { progress ->
-                    val clampedPct = progress.percent.coerceIn(0f, 0.96f)
+                    val rawPct = if (progress.percent.isFinite()) progress.percent else 0f
+                    val clampedPct = rawPct.coerceIn(0f, 0.96f)
                     val pctInt = (clampedPct * 100f).toInt().coerceIn(0, 96)
-                    setProgressAsync(
-                        workDataOf(
-                            KEY_PROGRESS_PERCENT to clampedPct,
-                            KEY_PROGRESS_STAGE to progress.stage,
-                            KEY_PROGRESS_INDETERMINATE to progress.isIndeterminate,
-                            KEY_CURRENT_FRAME to progress.currentFrame,
-                            KEY_TOTAL_FRAMES to progress.totalFrames
-                        )
-                    )
-                    try {
-                        setForegroundAsync(
-                            ConversionNotificationHelper.createSingleForegroundInfo(
-                                context = applicationContext,
-                                workId = id,
-                                sourceName = resolvedSourceName,
-                                progressPercent = pctInt,
-                                stage = progress.stage,
-                                indeterminate = progress.isIndeterminate,
-                                outputFormat = outputFormat
+                    val nowMs = System.currentTimeMillis()
+                    val shouldEmit = lastPctInt < 0 ||
+                        pctInt >= 95 ||
+                        progress.isIndeterminate != lastIndeterminate ||
+                        (nowMs - lastUpdateMs >= 160L && pctInt != lastPctInt) ||
+                        kotlin.math.abs(pctInt - lastPctInt) >= 3
+                    if (shouldEmit) {
+                        lastUpdateMs = nowMs
+                        lastPctInt = pctInt
+                        lastIndeterminate = progress.isIndeterminate
+                        setProgressAsync(
+                            workDataOf(
+                                KEY_PROGRESS_PERCENT to clampedPct,
+                                KEY_PROGRESS_STAGE to progress.stage,
+                                KEY_PROGRESS_INDETERMINATE to progress.isIndeterminate,
+                                KEY_CURRENT_FRAME to progress.currentFrame,
+                                KEY_TOTAL_FRAMES to progress.totalFrames
                             )
                         )
-                    } catch (_: Throwable) {
+                        try {
+                            setForegroundAsync(
+                                ConversionNotificationHelper.createSingleForegroundInfo(
+                                    context = applicationContext,
+                                    workId = id,
+                                    sourceName = resolvedSourceName,
+                                    progressPercent = pctInt,
+                                    stage = progress.stage,
+                                    indeterminate = progress.isIndeterminate,
+                                    outputFormat = outputFormat
+                                )
+                            )
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
 

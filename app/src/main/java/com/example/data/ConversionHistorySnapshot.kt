@@ -74,7 +74,12 @@ data class ConversionHistorySnapshot(
 ) {
     val directionLabel: String
         get() {
-            val src = if (sourceType == MediaInputType.GIF) "GIF" else "Video"
+            val src = when (sourceType) {
+                MediaInputType.GIF -> "GIF"
+                MediaInputType.WEBP -> "WebP"
+                MediaInputType.IMAGE -> "Photo"
+                MediaInputType.VIDEO -> "Video"
+            }
             return "$src → ${outputFormat.shortLabel}"
         }
 

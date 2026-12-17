@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.History
@@ -38,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +79,7 @@ fun HomeScreen(
     onShareGif: (Uri) -> Unit,
     modifier: Modifier = Modifier,
     onImportSingleGif: () -> Unit = {},
+    onOpenCompress: () -> Unit = {},
     onOpenMedia: ((Uri, String) -> Unit)? = null,
     onShareMedia: ((Uri, String) -> Unit)? = null,
     onOpenSupport: () -> Unit = {}
@@ -112,7 +115,7 @@ fun HomeScreen(
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_nepi_mascot),
-                            contentDescription = "Nepi GIF Lab mascot",
+                            contentDescription = "Nepi Media Lab mascot",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .size(36.dp)
@@ -122,7 +125,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Nepi GIF Lab",
+                            text = "Nepi Media Lab",
                             style = MaterialTheme.typography.headlineSmall,
                             color = colors.onBackground
                         )
@@ -218,7 +221,7 @@ fun HomeScreen(
                     )
 
                     StudioPillButton(
-                        text = "Import GIF",
+                        text = "Import GIF / WebP",
                         icon = Icons.Rounded.GifBox,
                         variant = StudioButtonVariant.TONAL,
                         onClick = {
@@ -232,7 +235,7 @@ fun HomeScreen(
                     )
 
                     StudioDashedButton(
-                        text = "Batch Convert Videos & GIFs",
+                        text = "Batch Convert Videos, GIFs & WebP",
                         icon = Icons.Rounded.Layers,
                         accentColor = colors.secondary,
                         onClick = {
@@ -242,6 +245,20 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("batch_convert_button")
+                    )
+
+                    StudioPillButton(
+                        text = "Compress Photos & Videos",
+                        icon = Icons.Rounded.Compress,
+                        variant = StudioButtonVariant.OUTLINED,
+                        onClick = {
+                            haptics.perform(StudioHapticEvent.PRIMARY_ACTION)
+                            onOpenCompress()
+                        },
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("compress_media_button")
                     )
                 }
             }
@@ -329,7 +346,7 @@ fun HomeScreen(
                             color = colors.onSurface
                         )
                         Text(
-                            text = "Pick any video or animated GIF from your phone to start converting offline into Pictures/Nepi GIF Lab.",
+                            text = "Pick any video, animated GIF, or WebP from your phone to start converting offline into Pictures/Nepi Media Lab.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
@@ -408,7 +425,7 @@ private fun SupportNepiHomeCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "Enjoying Nepi GIF Lab? Support its development. Every contribution helps.",
+                text = "Enjoying Nepi Media Lab? Support its development. Every contribution helps.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
@@ -431,7 +448,9 @@ private fun RecentConversionRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
-    val dateStr = SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(item.createdAtMillis))
+    val dateStr = remember(item.createdAtMillis) {
+        SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(item.createdAtMillis))
+    }
     val format = item.parsedOutputFormat
 
     Row(
@@ -444,8 +463,10 @@ private fun RecentConversionRow(
             .clickable(onClick = onOpen)
             .padding(12.dp)
     ) {
-        val thumbModel: Any = item.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-            ?: Uri.parse(item.contentUri)
+        val thumbModel: Any = remember(item.thumbnailPath, item.contentUri) {
+            item.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+                ?: Uri.parse(item.contentUri)
+        }
 
         Box(
             contentAlignment = Alignment.Center,

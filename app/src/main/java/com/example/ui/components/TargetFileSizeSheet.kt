@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -25,12 +25,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,15 +40,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.engine.StudioFormatters
 import com.example.engine.TargetSizeRecommendation
 import com.example.engine.TargetSizeStatus
+import com.example.engine.TargetSizeStrategy
 import com.example.engine.TargetSizeUnit
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentMint
 import com.example.ui.theme.MonoSpecStyle
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,17 +62,24 @@ fun TargetFileSizeBottomSheet(
     errorMessage: String?,
     onAnalyzeTargetBytes: (Long) -> Unit,
     onAcceptRecommendation: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onAnalyzeTargetBytesWithStrategy: ((Long, TargetSizeStrategy) -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    var inputText by remember { mutableStateOf("2") }
+    var sliderValue by remember { mutableFloatStateOf(2f) }
     var unit by remember { mutableStateOf(TargetSizeUnit.MB) }
+    var strategy by remember { mutableStateOf(TargetSizeStrategy.AUTOMATIC) }
 
-    val parsedValue = inputText.trim().replace(',', '.').toDoubleOrNull()
-    val targetBytes = parsedValue
-        ?.takeIf { it > 0.0 }
-        ?.let { (it * unit.bytesPerUnit).roundToLong() }
-        ?.takeIf { it >= 1024L }
+    val targetBytes = remember(sliderValue, unit) {
+        (sliderValue.toDouble() * unit.bytesPerUnit).roundToLong().coerceAtLeast(1024L)
+    }
+    val formattedCustomLabel = remember(sliderValue, unit) {
+        if (unit == TargetSizeUnit.KB) {
+            "${sliderValue.roundToInt()} KB"
+        } else {
+            String.format(java.util.Locale.US, "%.1f MB", sliderValue)
+        }
+    }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -113,7 +123,7 @@ fun TargetFileSizeBottomSheet(
             }
 
             Text(
-                text = "Enter a maximum GIF size. Nepi GIF Lab will analyze representative frames and propose balanced settings for you to review before changing anything.",
+                text = "Pick a preset or slide to set a custom maximum size. Nepi Media Lab will analyze representative frames and propose balanced settings for you to review before changing anything.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
@@ -124,53 +134,105 @@ fun TargetFileSizeBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf(
-                    Triple("500 KB", "500", TargetSizeUnit.KB),
-                    Triple("1 MB", "1", TargetSizeUnit.MB),
-                    Triple("2 MB", "2", TargetSizeUnit.MB),
-                    Triple("5 MB", "5", TargetSizeUnit.MB),
-                    Triple("8 MB", "8", TargetSizeUnit.MB)
-                ).forEach { (label, valueStr, u) ->
+                    Triple("500 KB", 500f, TargetSizeUnit.KB),
+                    Triple("1 MB", 1f, TargetSizeUnit.MB),
+                    Triple("2 MB", 2f, TargetSizeUnit.MB),
+                    Triple("5 MB", 5f, TargetSizeUnit.MB),
+                    Triple("8 MB", 8f, TargetSizeUnit.MB)
+                ).forEach { (label, presetVal, u) ->
                     StudioSelectableChip(
                         label = label,
-                        selected = inputText == valueStr && unit == u,
+                        selected = unit == u && abs(sliderValue - presetVal) < 0.05f,
                         onClick = {
-                            inputText = valueStr
                             unit = u
+                            sliderValue = presetVal
                         },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            // Custom target numeric input + KB/MB switch
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            // Custom target size slider + KB/MB switch
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = inputText,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Text(
+                            text = "Custom Size",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            text = formattedCustomLabel,
+                            style = MonoSpecStyle,
+                            color = colors.primary,
+                            modifier = Modifier.testTag("target_size_value_label")
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TargetSizeUnit.entries.forEach { u ->
+                            StudioSelectableChip(
+                                label = u.label,
+                                selected = unit == u,
+                                onClick = {
+                                    if (unit != u) {
+                                        sliderValue = if (u == TargetSizeUnit.KB) {
+                                            ((sliderValue * 1024f) / 25f).roundToInt() * 25f
+                                        } else {
+                                            ((sliderValue / 1024f) * 2f).roundToInt() / 2f
+                                        }.coerceIn(
+                                            if (u == TargetSizeUnit.KB) 100f else 0.5f,
+                                            if (u == TargetSizeUnit.KB) 1000f else 25f
+                                        )
+                                        unit = u
+                                    }
+                                },
+                                modifier = Modifier.testTag("target_unit_${u.label.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                val range = if (unit == TargetSizeUnit.KB) 100f..1000f else 0.5f..25f
+                Slider(
+                    value = sliderValue.coerceIn(range.start, range.endInclusive),
                     onValueChange = { raw ->
-                        val cleaned = raw.filter { it.isDigit() || it == '.' }
-                        if (cleaned.count { it == '.' } <= 1 && cleaned.length <= 8) {
-                            inputText = cleaned
+                        sliderValue = if (unit == TargetSizeUnit.KB) {
+                            (raw / 25f).roundToInt() * 25f
+                        } else {
+                            (raw * 2f).roundToInt() / 2f
                         }
                     },
-                    label = { Text("Max size") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    valueRange = range,
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("target_size_input")
+                        .fillMaxWidth()
+                        .testTag("target_size_slider")
                 )
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TargetSizeUnit.entries.forEach { u ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Optimization Mode",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurface
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    TargetSizeStrategy.entries.forEach { mode ->
                         StudioSelectableChip(
-                            label = u.label,
-                            selected = unit == u,
-                            onClick = { unit = u },
-                            modifier = Modifier.testTag("target_unit_${u.label.lowercase()}")
+                            label = mode.label,
+                            selected = strategy == mode,
+                            onClick = { strategy = mode },
+                            modifier = Modifier.testTag("target_strategy_${mode.name.lowercase()}")
                         )
                     }
                 }
@@ -180,8 +242,11 @@ fun TargetFileSizeBottomSheet(
                 text = if (isAnalyzing) "Analyzing frames…" else "Analyze & Propose Settings",
                 icon = Icons.Rounded.AutoFixHigh,
                 variant = StudioButtonVariant.PRIMARY,
-                enabled = !isAnalyzing && targetBytes != null,
-                onClick = { targetBytes?.let(onAnalyzeTargetBytes) },
+                enabled = !isAnalyzing,
+                onClick = {
+                    onAnalyzeTargetBytesWithStrategy?.invoke(targetBytes, strategy)
+                        ?: onAnalyzeTargetBytes(targetBytes)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("target_size_analyze_button")

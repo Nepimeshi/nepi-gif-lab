@@ -1,6 +1,30 @@
 # Changelog
 
-All notable changes to **Nepi GIF Lab** are documented in this file.
+All notable changes to **Nepi Media Lab** (formerly *Nepi GIF Lab*) are documented in this file.
+
+---
+
+## v1.3.0 (`versionCode 4`)
+
+### Added
+- **Photo & Video Compression Suite**: Added `PhotoCompressionEngine`, `VideoCompressionEngine`, `MediaCompressionSettings`, `CompressionPreviewRenderer`, and `CompressScreen` supporting Lossless, Visually Lossless, and Lossy compression across images (WebP Lossless / PNG Lossless / JPEG / WebP) and videos (`H.265 HEVC` and `H.264 AVC` with automatic fallback detection and comparative size estimates).
+- **Compression UX & Before/After Preview**: Added inline `TextureView` video playback, interactive draggable Before/After comparison slider, live estimated size bar that animates into a floating scroll pill bubble, rich post-job stats cards, and Scoped-Storage-compliant **Replace Original** actions.
+- **Bidirectional GIF ↔ Animated WebP Support**: Added `AnimatedWebPFrameSource` for animated/static WebP decoding and conversion in Editor and Batch (`GIF → WebP`, `WebP → GIF`), plus one-tap `→ WebP` / `→ GIF` format toggle chips directly on batch queue items.
+- **Target File Size Sliders & Priority Modes**: Replaced typed target-size inputs with KB/MB sliders across both Editor and Compress Media, and added **Automatic**, **Keep Resolution**, and **Lock FPS** optimization modes (`>= 14 FPS` and `>= 240p` floors, quality prioritized at/above 720p).
+- **Freeform Custom Crop**: Added `AspectRatioPreset.FREE` allowing unrestricted custom cropping in Editor.
+- **Contextual Gallery Share Chooser**: Added `ShareActionChooserSheet` (`ShareIntentParser` + `MainActivity`) showing Compress for photos, Import/Edit/Convert for GIF/WebP, Import/Compress for videos, and clear excluded-item notices for mixed shares.
+- **QA Regression Suites & Checklist**: Added `QaStabilityRegressionRobolectricTest`, `ProductQualityRegressionRobolectricTest`, and `QA_CHECKLIST.md`.
+
+### Changed
+- Rebranded UI, notifications, and release APK naming (`Nepi-Media-Lab-v{versionName}.apk`) to **Nepi Media Lab** with gallery export folders `Pictures/Nepi Media Lab` and `Movies/Nepi Media Lab` while preserving `applicationId = "com.nepimeshi.nepigiflab"`.
+- Upgraded `ConversionPresetEntity` and `GifStudioDatabase` to schema **v4** (`MIGRATION_3_4`) so saved custom presets persist WebP output format and quality settings cleanly.
+- Filtered compression settings and target-size copy strictly by media type (hiding video FPS/codec controls and `Lock FPS` on image-only queues).
+- Updated Batch Queue header, summary card, empty CTA (`Add Files to Convert`), format-aware Open/Share content descriptions, and `BatchConversionWorker` (`Result.failure()` when all items fail).
+
+### Fixed
+- Fixed share-intent cancellation drop in `MainActivity` and added `intent.data` fallback + temp-file cleanup on 0-byte/failed shares.
+- Fixed lossless compression inflating already-optimal photos or mislabeling visually-lossless fallback outputs; enforced strict smaller-or-skip (`SKIPPED`) checks in both photo and video compression, and added white matte compositing for transparent PNG/WebP → JPEG compression.
+- Fixed critical/high stability bugs including crop resize empty-range `coerceIn` crashes, native `Surface` leaks in video preview players, stale `derivedStateOf` floating bubble capture, main-thread GIF frame rotation, synchronous `Bitmap.recycle()` RenderThread races, `TargetFileSizeOptimizer` crashes (`fps < 5` / `colors < 16`), oversized GIF/WebP header integer-overflow/OOM risks, `AnimatedWebPInspector` heap `readBytes()` OOMs, `MediaCodec` strided input sizing & EOS stall loops, `NaN` progress crashes, and configuration-change loss of confirmation/share sheet states.
 
 ---
 

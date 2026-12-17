@@ -458,7 +458,7 @@ class GifStudioEngineRobolectricTest {
         assertTrue(saved.fileName.endsWith(".gif"))
         assertEquals(1, insertedValues.size)
         assertEquals("image/gif", insertedValues.first().getAsString(android.provider.MediaStore.Images.Media.MIME_TYPE))
-        assertEquals("Pictures/Nepi GIF Lab", insertedValues.first().getAsString(android.provider.MediaStore.Images.Media.RELATIVE_PATH))
+        assertEquals("Pictures/Nepi Media Lab", insertedValues.first().getAsString(android.provider.MediaStore.Images.Media.RELATIVE_PATH))
         assertEquals(1, insertedValues.first().getAsInteger(android.provider.MediaStore.Images.Media.IS_PENDING))
         assertEquals(1, updatedValues.size)
         assertEquals(0, updatedValues.first().getAsInteger(android.provider.MediaStore.Images.Media.IS_PENDING))
