@@ -61,6 +61,7 @@ object GifConversionEngine {
         frameSource: VideoFrameSource,
         settings: GifConversionSettings,
         outputFile: File,
+        context: android.content.Context? = null,
         onProgress: (ConversionProgress) -> Unit = {}
     ): EncodedGifStats = withContext(Dispatchers.Default) {
         val cleanSettings = settings.sanitized()
@@ -111,31 +112,92 @@ object GifConversionEngine {
             )
         }
 
-        val schedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = cleanSettings.trimStartMs,
-            trimEndMs = if (cleanSettings.trimEndMs > 0L) cleanSettings.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = cleanSettings.fps,
-            speed = cleanSettings.speed,
-            reverse = cleanSettings.reverse,
-            pingPong = cleanSettings.pingPong,
-            useOriginalFps = cleanSettings.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
+        val prepared = AnimationSequenceResolver.prepareForEncoding(
+            frameSource = frameSource,
+            settings = cleanSettings
         )
+        val effectiveSettings = prepared.effectiveSettings
+        val schedule = prepared.schedule
 
         if (schedule.frames.isEmpty()) {
             throw IllegalStateException("Selected clip range produced zero frames.")
         }
 
+        val aiRequested = effectiveSettings.aiSmoothMotionEnabled || effectiveSettings.aiLoopRepairEnabled
+        if (aiRequested && context == null) {
+            throw IllegalStateException("Android Context is required for AI frame interpolation.")
+        }
+        if (aiRequested && context != null) {
+            onProgress(
+                ConversionProgress(
+                    percent = 0.05f,
+                    currentFrame = 0,
+                    totalFrames = schedule.frames.size,
+                    stage = "Applying AI frame interpolation…",
+                    isIndeterminate = false
+                )
+            )
+            val decodeHintMaxEdge = computeDecodeMaxEdge(metadata, effectiveSettings, outputDims)
+            val rawFrames = ArrayList<TimedBitmapFrame>(schedule.frames.size)
+            for (scheduled in schedule.frames) {
+                coroutineContext.ensureActive()
+                val raw = frameSource.getFrameAtTimeUs(scheduled.sourceTimeUs, decodeHintMaxEdge) ?: continue
+                val transformed = android.graphics.Bitmap.createScaledBitmap(raw, outputDims.width, outputDims.height, true)
+                if (raw !== transformed) raw.recycle()
+                rawFrames.add(TimedBitmapFrame(transformed, scheduled.delayMs.toLong()))
+            }
+            val aiResult = AnimatedFrameSequenceProcessor.applyAiEnhancements(
+                context = context,
+                frames = rawFrames,
+                settings = effectiveSettings,
+                sourceFps = effectiveSettings.fps
+            ) { p ->
+                onProgress(
+                    ConversionProgress(
+                        percent = 0.05f + p * 0.25f,
+                        currentFrame = 0,
+                        totalFrames = rawFrames.size,
+                        stage = "AI interpolating frames…",
+                        isIndeterminate = false
+                    )
+                )
+            }
+            val aiTotalDurationMs = aiResult.frames.sumOf { it.durationMs.coerceAtLeast(10L) }.coerceAtLeast(10L)
+            val aiEffectiveFps = (aiResult.frames.size * 1000f / aiTotalDurationMs.toFloat()).coerceIn(1f, 30f)
+            val aiFrameSource = InMemoryTimedFrameSource(
+                baseMetadata = metadata.copy(
+                    durationMs = aiTotalDurationMs,
+                    frameRate = aiEffectiveFps
+                ),
+                frames = aiResult.frames
+            )
+            val aiSettings = effectiveSettings.copy(
+                trimStartMs = 0L,
+                trimEndMs = aiTotalDurationMs,
+                useOriginalFps = false,
+                fps = aiEffectiveFps,
+                aiSmoothMotionEnabled = false,
+                aiLoopRepairEnabled = false,
+                cropRect = NormalizedCropRect.FULL,
+                rotationDegrees = 0,
+                resolutionPreset = ResolutionPreset.ORIGINAL
+            )
+            return@withContext encodeToFile(
+                frameSource = aiFrameSource,
+                settings = aiSettings,
+                outputFile = outputFile,
+                context = null,
+                onProgress = onProgress
+            )
+        }
+
         val totalFrames = schedule.frames.size
-        val decodeHintMaxEdge = computeDecodeMaxEdge(metadata, cleanSettings, outputDims)
+        val decodeHintMaxEdge = computeDecodeMaxEdge(metadata, effectiveSettings, outputDims)
 
         // Pass 1: Build one shared global palette from representative frames across the segment
         val globalPalette = buildGlobalPalette(
             frameSource = frameSource,
-            settings = cleanSettings,
+            settings = effectiveSettings,
             outputDims = outputDims,
             schedule = schedule,
             decodeHintMaxEdge = decodeHintMaxEdge,
@@ -163,7 +225,7 @@ object GifConversionEngine {
             optimizationStats = BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { stream ->
                 encodeFramesToStream(
                     frameSource = frameSource,
-                    settings = cleanSettings,
+                    settings = effectiveSettings,
                     outputDims = outputDims,
                     schedule = schedule,
                     globalPalette = globalPalette,

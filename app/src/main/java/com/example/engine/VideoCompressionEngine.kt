@@ -249,12 +249,49 @@ object VideoCompressionEngine {
         val audioExtractor = MediaExtractor()
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var aiInterpolator: Rife49OnnxInterpolator? = null
+        var cachedGapFrames: List<Bitmap> = emptyList()
         var failed = false
 
         try {
             val meta = frameSource.metadata
             val (outW, outH) = settings.resolveDimensions(meta.orientedWidth, meta.orientedHeight)
-            val targetFps = settings.resolveVideoFps(meta.frameRate)
+            val baseTargetFps = settings.resolveVideoFps(meta.frameRate)
+            val aiEnabled = settings.aiSmoothMotionEnabled && settings.smoothMotionMode != SmoothMotionMode.OFF
+            val aiIntermediatePerGap = if (!aiEnabled) {
+                0
+            } else {
+                when (settings.smoothMotionMode) {
+                    SmoothMotionMode.OFF -> 0
+                    SmoothMotionMode.X2 -> 1
+                    SmoothMotionMode.X3 -> 2
+                    SmoothMotionMode.X4 -> 3
+                    SmoothMotionMode.CUSTOM -> {
+                        val ratio = kotlin.math.round(settings.smoothMotionCustomFps / baseTargetFps.coerceAtLeast(1f))
+                            .toInt()
+                            .coerceIn(1, 4)
+                        (ratio - 1).coerceAtLeast(0)
+                    }
+                }
+            }
+            val targetFps = if (aiIntermediatePerGap > 0) {
+                (baseTargetFps * (aiIntermediatePerGap + 1)).coerceAtMost(120f)
+            } else {
+                baseTargetFps
+            }
+            if (aiIntermediatePerGap > 0) {
+                val modelManager = InterpolationModelManager(context)
+                if (!modelManager.isModelReady()) {
+                    val dl = modelManager.ensureModelDownloaded()
+                    if (dl.isFailure) {
+                        throw IllegalStateException(
+                            "RIFE 4.9 model unavailable for AI Smooth Motion.",
+                            dl.exceptionOrNull()
+                        )
+                    }
+                }
+                aiInterpolator = Rife49OnnxInterpolator(modelManager.modelFile)
+            }
             val durationMs = meta.durationMs.coerceAtLeast(250L)
 
             // Inspect optional audio track for passthrough & bitrate budgeting
@@ -359,6 +396,27 @@ object VideoCompressionEngine {
             var outputDone = false
             var frameIndex = 0
             var idlePollsAfterEos = 0
+            val srcIntervalUs = (1_000_000.0 / baseTargetFps.toDouble()).roundToLong().coerceAtLeast(1000L)
+            var cachedGapIdx = -1
+
+            fun decodeScaledSourceFrame(ptsUs: Long): Bitmap {
+                val rawBmp = frameSource.getFrameAtTimeUs(ptsUs, decodeMaxEdge)
+                return if (rawBmp != null) {
+                    try {
+                        if (rawBmp.width == outW && rawBmp.height == outH) {
+                            rawBmp
+                        } else {
+                            FrameTransformer.scaleBitmapHighQuality(rawBmp, outW, outH)
+                        }
+                    } finally {
+                        if (rawBmp.width != outW || rawBmp.height != outH) {
+                            if (!rawBmp.isRecycled) rawBmp.recycle()
+                        }
+                    }
+                } else {
+                    Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                }
+            }
 
             while (!outputDone) {
                     coroutineContext.ensureActive()
@@ -377,21 +435,27 @@ object VideoCompressionEngine {
                                 inputDone = true
                             } else {
                                 val ptsUs = frameIndex.toLong() * frameIntervalUs
-                                val rawBmp = frameSource.getFrameAtTimeUs(ptsUs, decodeMaxEdge)
-                                val scaledBmp = if (rawBmp != null) {
-                                    try {
-                                        if (rawBmp.width == outW && rawBmp.height == outH) {
-                                            rawBmp
-                                        } else {
-                                            FrameTransformer.scaleBitmapHighQuality(rawBmp, outW, outH)
-                                        }
-                                    } finally {
-                                        if (rawBmp.width != outW || rawBmp.height != outH) {
-                                            if (!rawBmp.isRecycled) rawBmp.recycle()
-                                        }
+                                val scaledBmp = if (aiInterpolator != null && aiIntermediatePerGap > 0) {
+                                    val subCount = aiIntermediatePerGap + 1
+                                    val gapIdx = frameIndex / subCount
+                                    val subIdx = frameIndex % subCount
+                                    if (gapIdx != cachedGapIdx) {
+                                        cachedGapFrames.forEach { if (!it.isRecycled) it.recycle() }
+                                        val s0 = decodeScaledSourceFrame(gapIdx.toLong() * srcIntervalUs)
+                                        val s1 = decodeScaledSourceFrame(((gapIdx + 1).toLong() * srcIntervalUs).coerceAtMost(totalDurationUs))
+                                        val mids = InterpolationScheduler.interpolateBetween(
+                                            interpolator = aiInterpolator,
+                                            frame0 = s0,
+                                            frame1 = s1,
+                                            intermediateCount = aiIntermediatePerGap
+                                        )
+                                        s1.recycle()
+                                        cachedGapFrames = listOf(s0) + mids
+                                        cachedGapIdx = gapIdx
                                     }
+                                    cachedGapFrames[subIdx]
                                 } else {
-                                    Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                                    decodeScaledSourceFrame(ptsUs)
                                 }
 
                                 try {
@@ -407,7 +471,9 @@ object VideoCompressionEngine {
                                     )
                                     codec.queueInputBuffer(inIdx, 0, bytesWritten, ptsUs, 0)
                                 } finally {
-                                    if (!scaledBmp.isRecycled) scaledBmp.recycle()
+                                    if (aiInterpolator == null || aiIntermediatePerGap == 0) {
+                                        if (!scaledBmp.isRecycled) scaledBmp.recycle()
+                                    }
                                 }
 
                                 frameIndex++
@@ -544,6 +610,8 @@ object VideoCompressionEngine {
             failed = true
             throw t
         } finally {
+            runCatching { cachedGapFrames.forEach { if (!it.isRecycled) it.recycle() } }
+            runCatching { aiInterpolator?.close() }
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { muxer?.release() }

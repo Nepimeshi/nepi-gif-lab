@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ConversionPresetEntity
+import com.example.engine.AnimationSequenceResolver
 import com.example.engine.AspectRatioPreset
 import com.example.engine.GifConversionSettings
 import com.example.engine.GifGeometryCalculator
@@ -113,7 +114,11 @@ fun EditorScreen(
     onAnalyzeTargetSizeWithStrategy: ((Long, TargetSizeStrategy) -> Unit)? = null,
     onAcceptTargetSizeRecommendation: () -> Unit = {},
     onDismissTargetSizeRecommendation: () -> Unit = {},
-    onPreviewViewportChanged: (Int) -> Unit = {}
+    onPreviewViewportChanged: (Int) -> Unit = {},
+    onToggleSeamlessLoop: (Boolean) -> Unit = {},
+    onCancelSeamlessLoopSearch: () -> Unit = {},
+    onRetrySeamlessLoopSearch: () -> Unit = {},
+    onUseBestLoopCandidate: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -273,19 +278,13 @@ fun EditorScreen(
 
                         Spacer(Modifier.height(8.dp))
 
-                        val schedule = GifGeometryCalculator.buildFrameSchedule(
-                            trimStartMs = state.settings.trimStartMs,
-                            trimEndMs = state.settings.trimEndMs,
-                            videoDurationMs = metadata.durationMs,
-                            fps = state.settings.fps,
-                            speed = state.settings.speed,
-                            reverse = state.settings.reverse,
-                            pingPong = state.settings.pingPong,
-                            useOriginalFps = state.settings.useOriginalFps,
-                            sourceFps = metadata.frameRate,
-                            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-                            sourceFrameDelaysMs = metadata.frameDelaysMs
-                        )
+                        val schedule = AnimationSequenceResolver.buildResolvedSchedule(metadata, state.settings)
+                        val previewEndMs = state.settings.effectiveTrimEndMs
+                        val extendedLoopEndMs = if (state.settings.seamlessLoopEnabled) {
+                            state.settings.seamlessLoopEndMs
+                        } else {
+                            null
+                        }
 
                         // Responsive Workspace: Two-pane on tablets/expanded screens, smooth stacked workbench on phones
                         BoxWithConstraints(modifier = Modifier.weight(1f)) {
@@ -310,7 +309,7 @@ fun EditorScreen(
                                             isPlaying = state.isPlaying,
                                             currentPositionMs = state.currentPositionMs,
                                             trimStartMs = state.settings.trimStartMs,
-                                            trimEndMs = state.settings.trimEndMs,
+                                            trimEndMs = previewEndMs,
                                             rotationDegrees = state.settings.rotationDegrees,
                                             cropRect = state.settings.cropRect,
                                             aspectRatioPreset = state.settings.aspectRatioPreset,
@@ -340,6 +339,8 @@ fun EditorScreen(
                                             filmstrip = state.filmstrip,
                                             isLoadingFilmstrip = state.isLoadingFilmstrip,
                                             outputFormat = state.settings.outputFormat,
+                                            seamlessLoopEnabled = state.settings.seamlessLoopEnabled,
+                                            extendedLoopEndMs = extendedLoopEndMs,
                                             onTrimChanged = { s, e -> onUpdateSettings { it.copy(trimStartMs = s, trimEndMs = e) } },
                                             onSeek = onSeek,
                                             onTogglePlay = onTogglePlay,
@@ -363,6 +364,10 @@ fun EditorScreen(
                                         onRotate90 = onRotate90,
                                         onToggleCropOverlay = onToggleCropOverlay,
                                         onResetDefaults = onResetDefaults,
+                                        onToggleSeamlessLoop = onToggleSeamlessLoop,
+                                        onCancelSeamlessLoopSearch = onCancelSeamlessLoopSearch,
+                                        onRetrySeamlessLoopSearch = onRetrySeamlessLoopSearch,
+                                        onUseBestLoopCandidate = onUseBestLoopCandidate,
                                         modifier = Modifier
                                             .weight(0.95f)
                                             .fillMaxHeight()
@@ -382,7 +387,7 @@ fun EditorScreen(
                                         isPlaying = state.isPlaying,
                                         currentPositionMs = state.currentPositionMs,
                                         trimStartMs = state.settings.trimStartMs,
-                                        trimEndMs = state.settings.trimEndMs,
+                                        trimEndMs = previewEndMs,
                                         rotationDegrees = state.settings.rotationDegrees,
                                         cropRect = state.settings.cropRect,
                                         aspectRatioPreset = state.settings.aspectRatioPreset,
@@ -415,6 +420,8 @@ fun EditorScreen(
                                         filmstrip = state.filmstrip,
                                         isLoadingFilmstrip = state.isLoadingFilmstrip,
                                         outputFormat = state.settings.outputFormat,
+                                        seamlessLoopEnabled = state.settings.seamlessLoopEnabled,
+                                        extendedLoopEndMs = extendedLoopEndMs,
                                         onTrimChanged = { s, e -> onUpdateSettings { it.copy(trimStartMs = s, trimEndMs = e) } },
                                         onSeek = onSeek,
                                         onTogglePlay = onTogglePlay,
@@ -422,6 +429,36 @@ fun EditorScreen(
                                         onStepNextFrame = { onStepFrame(1) },
                                         onEditTimestampsClick = { onTabChange(EditorTab.TRIM_CROP) }
                                     )
+
+                                    if (state.settings.aiSmoothMotionEnabled ||
+                                        state.settings.aiLoopRepairEnabled ||
+                                        state.previewMode == PreviewMode.GIF_PREVIEW
+                                    ) {
+                                        Spacer(Modifier.height(10.dp))
+                                        val totalTrimDurationMs = (previewEndMs - state.settings.trimStartMs).coerceAtLeast(1L)
+                                        val currentOffsetMs = (state.currentPositionMs - state.settings.trimStartMs).coerceIn(0L, totalTrimDurationMs)
+                                        val scrubFraction = currentOffsetMs.toFloat() / totalTrimDurationMs.toFloat()
+                                        com.example.ui.components.SharedAbComparisonCard(
+                                            showProcessed = state.previewMode == PreviewMode.GIF_PREVIEW,
+                                            onShowProcessedChange = { processed ->
+                                                onPreviewModeChange(
+                                                    if (processed) PreviewMode.GIF_PREVIEW else PreviewMode.ORIGINAL
+                                                )
+                                            },
+                                            scrubProgress = scrubFraction,
+                                            onScrubProgressChange = { frac ->
+                                                onSeek(state.settings.trimStartMs + (totalTrimDurationMs * frac).toLong())
+                                            },
+                                            stats = com.example.ui.components.AbComparisonStats(
+                                                processedFrameCount = state.liveGifPreview?.frames?.size,
+                                                originalFps = state.metadata.frameRate,
+                                                processedFps = if (state.settings.useOriginalFps) state.metadata.frameRate else state.settings.fps,
+                                                originalDurationMs = totalTrimDurationMs,
+                                                processedDurationMs = null
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
 
                                     Spacer(Modifier.height(14.dp))
 
@@ -438,6 +475,10 @@ fun EditorScreen(
                                         onRotate90 = onRotate90,
                                         onToggleCropOverlay = onToggleCropOverlay,
                                         onResetDefaults = onResetDefaults,
+                                        onToggleSeamlessLoop = onToggleSeamlessLoop,
+                                        onCancelSeamlessLoopSearch = onCancelSeamlessLoopSearch,
+                                        onRetrySeamlessLoopSearch = onRetrySeamlessLoopSearch,
+                                        onUseBestLoopCandidate = onUseBestLoopCandidate,
                                         scrollable = false,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -655,7 +696,11 @@ private fun EditorWorkbenchPanel(
     onToggleCropOverlay: () -> Unit,
     onResetDefaults: () -> Unit,
     modifier: Modifier = Modifier,
-    scrollable: Boolean = true
+    scrollable: Boolean = true,
+    onToggleSeamlessLoop: (Boolean) -> Unit = {},
+    onCancelSeamlessLoopSearch: () -> Unit = {},
+    onRetrySeamlessLoopSearch: () -> Unit = {},
+    onUseBestLoopCandidate: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalStudioHaptics.current
@@ -756,7 +801,12 @@ private fun EditorWorkbenchPanel(
                         onUpdateSettings = onUpdateSettings,
                         onApplyAspectRatio = onApplyAspectRatio,
                         onRotate90 = onRotate90,
-                        onToggleCropOverlay = onToggleCropOverlay
+                        onToggleCropOverlay = onToggleCropOverlay,
+                        seamlessLoop = state.seamlessLoop,
+                        onToggleSeamlessLoop = onToggleSeamlessLoop,
+                        onCancelSeamlessLoopSearch = onCancelSeamlessLoopSearch,
+                        onRetrySeamlessLoopSearch = onRetrySeamlessLoopSearch,
+                        onUseBestLoopCandidate = onUseBestLoopCandidate
                     )
 
                     EditorTab.SIZE_MOTION -> ResolutionAndTimingPanel(

@@ -50,7 +50,10 @@ data class MediaCompressionSettings(
     val photoFormat: PhotoLossyFormat = PhotoLossyFormat.WEBP,
     val videoCodec: VideoCompressionCodec = VideoCompressionCodec.H265,
     val targetSizeBytes: Long? = null,
-    val keepResolutionForTargetSize: Boolean = false
+    val keepResolutionForTargetSize: Boolean = false,
+    val aiSmoothMotionEnabled: Boolean = false,
+    val smoothMotionMode: SmoothMotionMode = SmoothMotionMode.OFF,
+    val smoothMotionCustomFps: Float = 60f
 ) {
     fun sanitized(): MediaCompressionSettings {
         val safeFps = targetFps.coerceIn(MIN_VIDEO_FPS, MAX_VIDEO_FPS)
@@ -66,7 +69,8 @@ data class MediaCompressionSettings(
             qualityPercent = safeQuality,
             resolution = safeRes,
             targetSizeBytes = cleanTarget,
-            keepResolutionForTargetSize = keepResolutionForTargetSize && cleanTarget != null
+            keepResolutionForTargetSize = keepResolutionForTargetSize && cleanTarget != null,
+            smoothMotionCustomFps = (if (smoothMotionCustomFps.isFinite()) smoothMotionCustomFps else 60f).coerceIn(15f, 120f)
         )
     }
 

@@ -503,7 +503,11 @@ fun GifStudioApp(
                                 }
                             },
                             onDismissTargetSizeRecommendation = viewModel::dismissTargetSizeRecommendation,
-                            onPreviewViewportChanged = viewModel::onPreviewViewportSizeChanged
+                            onPreviewViewportChanged = viewModel::onPreviewViewportSizeChanged,
+                            onToggleSeamlessLoop = viewModel::toggleSeamlessLoop,
+                            onCancelSeamlessLoopSearch = viewModel::cancelSeamlessLoopSearch,
+                            onRetrySeamlessLoopSearch = viewModel::retrySeamlessLoopSearch,
+                            onUseBestLoopCandidate = viewModel::useBestLoopCandidate
                         )
                     }
 

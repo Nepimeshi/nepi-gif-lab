@@ -1290,26 +1290,84 @@ object WebPConversionEngine {
             )
         }
 
-        val schedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = cleanSettings.trimStartMs,
-            trimEndMs = if (cleanSettings.trimEndMs > 0L) cleanSettings.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = cleanSettings.fps,
-            speed = cleanSettings.speed,
-            reverse = cleanSettings.reverse,
-            pingPong = cleanSettings.pingPong,
-            useOriginalFps = cleanSettings.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
+        val prepared = AnimationSequenceResolver.prepareForEncoding(
+            frameSource = frameSource,
+            settings = cleanSettings
         )
+        val effectiveSettings = prepared.effectiveSettings
+        val schedule = prepared.schedule
 
         if (schedule.frames.isEmpty()) {
             throw IllegalStateException("Selected clip range produced zero frames.")
         }
 
+        if (effectiveSettings.aiSmoothMotionEnabled || effectiveSettings.aiLoopRepairEnabled) {
+            onProgress(
+                ConversionProgress(
+                    percent = 0.05f,
+                    currentFrame = 0,
+                    totalFrames = schedule.frames.size,
+                    stage = "Applying AI frame interpolation…",
+                    isIndeterminate = false
+                )
+            )
+            val decodeHintMaxEdge = GifConversionEngine.computeDecodeMaxEdge(metadata, effectiveSettings, outputDims)
+            val rawFrames = ArrayList<TimedBitmapFrame>(schedule.frames.size)
+            for (scheduled in schedule.frames) {
+                coroutineContext.ensureActive()
+                val raw = frameSource.getFrameAtTimeUs(scheduled.sourceTimeUs, decodeHintMaxEdge) ?: continue
+                val transformed = Bitmap.createScaledBitmap(raw, outputDims.width, outputDims.height, true)
+                if (raw !== transformed) raw.recycle()
+                rawFrames.add(TimedBitmapFrame(transformed, scheduled.delayMs.toLong()))
+            }
+            val aiResult = AnimatedFrameSequenceProcessor.applyAiEnhancements(
+                context = context,
+                frames = rawFrames,
+                settings = effectiveSettings,
+                sourceFps = effectiveSettings.fps
+            ) { p ->
+                onProgress(
+                    ConversionProgress(
+                        percent = 0.05f + p * 0.25f,
+                        currentFrame = 0,
+                        totalFrames = rawFrames.size,
+                        stage = "AI interpolating frames…",
+                        isIndeterminate = false
+                    )
+                )
+            }
+            val aiTotalDurationMs = aiResult.frames.sumOf { it.durationMs.coerceAtLeast(10L) }.coerceAtLeast(10L)
+            val aiEffectiveFps = (aiResult.frames.size * 1000f / aiTotalDurationMs.toFloat()).coerceIn(1f, 30f)
+            val aiFrameSource = InMemoryTimedFrameSource(
+                baseMetadata = metadata.copy(
+                    durationMs = aiTotalDurationMs,
+                    frameRate = aiEffectiveFps
+                ),
+                frames = aiResult.frames
+            )
+            val aiSettings = effectiveSettings.copy(
+                trimStartMs = 0L,
+                trimEndMs = aiTotalDurationMs,
+                useOriginalFps = false,
+                fps = aiEffectiveFps,
+                aiSmoothMotionEnabled = false,
+                aiLoopRepairEnabled = false,
+                cropRect = NormalizedCropRect.FULL,
+                rotationDegrees = 0,
+                resolutionPreset = ResolutionPreset.ORIGINAL
+            )
+            return@withContext encodeToFile(
+                context = context,
+                frameSource = aiFrameSource,
+                settings = aiSettings,
+                outputFile = outputFile,
+                backend = backend,
+                onProgress = onProgress
+            )
+        }
+
         val totalFrames = schedule.frames.size
-        val decodeHintMaxEdge = GifConversionEngine.computeDecodeMaxEdge(metadata, cleanSettings, outputDims)
+        val decodeHintMaxEdge = GifConversionEngine.computeDecodeMaxEdge(metadata, effectiveSettings, outputDims)
         val resolvedBackend = backend ?: testBackendOverride ?: LibWebPAnimEncoderBackend(context)
         val sessionConfig = AnimatedWebPSessionConfig(
             width = outputDims.width,
@@ -1522,19 +1580,7 @@ object WebPSizeEstimator {
             orientedSourceHeight = metadata.orientedHeight,
             settings = clean
         )
-        val schedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = clean.trimStartMs,
-            trimEndMs = if (clean.trimEndMs > 0L) clean.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = clean.fps,
-            speed = clean.speed,
-            reverse = clean.reverse,
-            pingPong = clean.pingPong,
-            useOriginalFps = clean.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
-        )
+        val schedule = AnimationSequenceResolver.buildResolvedSchedule(metadata, clean)
 
         val totalFrames = schedule.frames.size.coerceAtLeast(1)
         val maxOut = max(outputDims.width, outputDims.height)

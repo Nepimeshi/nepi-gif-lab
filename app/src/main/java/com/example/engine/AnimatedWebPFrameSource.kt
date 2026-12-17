@@ -67,25 +67,40 @@ class AnimatedWebPFrameSource private constructor(
     @Synchronized
     override fun getFrameAtTimeUs(timeUs: Long, maxEdgePx: Int?): Bitmap? {
         if (closed) return null
+        return getFrameWithTimestampAtTimeUs(timeUs, maxEdgePx)?.bitmap
+    }
+
+    override fun resolveAuthoritativePtsUs(timeUs: Long): Long {
+        if (frames.isEmpty()) return 0L
+        return frames[findFrameIndexForTimeUs(timeUs)].startTimeUs
+    }
+
+    @Synchronized
+    override fun getFrameWithTimestampAtTimeUs(timeUs: Long, maxEdgePx: Int?): DecodedVideoFrame? {
+        if (closed) return null
+        var ptsUs = 0L
         val targetBitmap = if (frames.isEmpty()) {
             decodeStaticBitmap()
         } else {
             val targetIdx = findFrameIndexForTimeUs(timeUs)
+            ptsUs = frames[targetIdx].startTimeUs
             renderAnimatedFrameToCanvas(targetIdx)
         } ?: return null
 
         val maxDim = max(targetBitmap.width, targetBitmap.height)
-        if (maxEdgePx != null && maxEdgePx > 0 && maxDim > maxEdgePx) {
+        val finalBitmap = if (maxEdgePx != null && maxEdgePx > 0 && maxDim > maxEdgePx) {
             val scale = maxEdgePx.toDouble() / maxDim.toDouble()
             val dstW = (targetBitmap.width * scale).toInt().coerceAtLeast(2)
             val dstH = (targetBitmap.height * scale).toInt().coerceAtLeast(2)
-            return try {
+            try {
                 FrameTransformer.scaleBitmapHighQuality(targetBitmap, dstW, dstH)
             } finally {
                 if (!targetBitmap.isRecycled) targetBitmap.recycle()
             }
+        } else {
+            targetBitmap
         }
-        return targetBitmap
+        return DecodedVideoFrame(finalBitmap, ptsUs)
     }
 
     private fun decodeStaticBitmap(): Bitmap? {

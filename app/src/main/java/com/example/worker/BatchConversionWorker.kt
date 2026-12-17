@@ -102,6 +102,7 @@ object BatchQueueProcessor {
                         frameSource = source,
                         settings = effectiveSettings,
                         outputFile = tempOutputFile,
+                        context = context,
                         onProgress = progressCallback
                     )
                 }

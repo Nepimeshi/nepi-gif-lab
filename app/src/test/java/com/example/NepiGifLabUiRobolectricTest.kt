@@ -1388,4 +1388,36 @@ class NepiGifLabUiRobolectricTest {
         val updatedWebpItem = batchState.items.first { it.id == "webp_item" }
         assertEquals(OutputFormat.GIF, updatedWebpItem.customSettings?.outputFormat)
     }
+
+    @Test
+    fun `home screen displays Nepi Media Lab branding and separated Create Convert and Compress Media destinations`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        assertEquals("Nepi Media Lab", ctx.getString(com.nepimeshi.nepigiflab.R.string.app_name))
+        assertEquals("Create. Convert. Compress.", ctx.getString(com.nepimeshi.nepigiflab.R.string.app_tagline))
+        assertEquals("com.nepimeshi.nepigiflab", ctx.packageName)
+
+        composeRule.setContent {
+            GifStudioTheme {
+                HomeScreen(
+                    recentHistory = emptyList(),
+                    onImportSingleVideo = {},
+                    onImportBatchVideos = {},
+                    onOpenHistory = {},
+                    onOpenSettings = {},
+                    onOpenGif = {},
+                    onShareGif = {},
+                    onOpenCompress = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Nepi Media Lab").assertIsDisplayed()
+        composeRule.onNodeWithText("Create. Convert. Compress.").assertIsDisplayed()
+        composeRule.onNodeWithText("Your media, your way.").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_create_convert_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("import_video_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("import_gif_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_compress_media_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("compress_media_button").assertIsDisplayed()
+    }
 }

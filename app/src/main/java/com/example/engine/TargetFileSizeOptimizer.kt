@@ -116,19 +116,7 @@ object TargetFileSizeOptimizer {
 
         val currentShortEdge = min(currentEstimate.outputWidth, currentEstimate.outputHeight)
             .coerceAtLeast(2)
-        val currentSchedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = base.trimStartMs,
-            trimEndMs = if (base.trimEndMs > 0L) base.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = base.fps,
-            speed = base.speed,
-            reverse = base.reverse,
-            pingPong = base.pingPong,
-            useOriginalFps = base.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
-        )
+        val currentSchedule = AnimationSequenceResolver.buildResolvedSchedule(metadata, base)
         val currentFps = currentSchedule.effectiveFps.coerceIn(1f, 30f)
         val currentColors = currentEstimate.resolvedColorCount.coerceIn(2, 256)
 

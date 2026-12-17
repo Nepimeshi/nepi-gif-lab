@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Nepi Media Lab</string>
-    <string name="app_tagline">Offline Video to GIF Lab</string>
+    <string name="app_tagline">Create. Convert. Compress.</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -15,8 +15,8 @@
     <string name="home_batch_convert_subtitle">Convert multiple videos at once</string>
     <string name="home_recent_conversions">Recent Conversions</string>
     <string name="home_see_all">See All</string>
-    <string name="home_empty_title">No GIFs crafted yet</string>
-    <string name="home_empty_subtitle">Import a video from your device to begin. Everything runs locally and offline.</string>
+    <string name="home_empty_title">No exports yet</string>
+    <string name="home_empty_subtitle">Import a video, GIF, WebP, or photo to convert or compress offline.</string>
     <string name="home_offline_badge">100% Offline Engine</string>
 
     <!-- Editor -->
@@ -85,11 +85,11 @@
     <!-- History -->
     <string name="history_title">Conversion History</string>
     <string name="history_empty_title">History is empty</string>
-    <string name="history_empty_subtitle">Your exported GIFs will appear here with specs and quick actions.</string>
+    <string name="history_empty_subtitle">Your exported animations and compressed media will appear here with specs and quick actions.</string>
     <string name="history_open">Open</string>
     <string name="history_share">Share</string>
     <string name="history_delete">Delete</string>
-    <string name="history_delete_confirm_title">Delete GIF?</string>
+    <string name="history_delete_confirm_title">Delete Item?</string>
     <string name="history_delete_confirm_body">Remove this item from conversion history? You can also delete the file from your gallery.</string>
 
     <!-- Settings -->

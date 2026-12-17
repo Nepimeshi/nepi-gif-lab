@@ -56,8 +56,8 @@ android {
     applicationId = "com.nepimeshi.nepigiflab"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.3.0"
+    versionCode = 12
+    versionName = "1.3.8"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -174,6 +174,7 @@ dependencies {
   implementation(libs.webp.android) {
     exclude(group = "com.squareup.okhttp3", module = "okhttp")
   }
+  implementation(libs.onnxruntime.android)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.firestore)
@@ -196,6 +197,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.onnxruntime.jvm)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

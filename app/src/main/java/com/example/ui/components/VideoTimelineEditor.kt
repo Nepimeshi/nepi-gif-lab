@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.engine.OutputFormat
 import com.example.engine.StudioFormatters
+import com.example.ui.theme.AccentMint
 import com.example.ui.theme.MonoSpecStyle
 import com.example.ui.theme.MonoTimestampStyle
 import kotlin.math.roundToInt
@@ -75,7 +76,9 @@ fun VideoTimelineEditor(
     onEditTimestampsClick: () -> Unit,
     modifier: Modifier = Modifier,
     isLoadingFilmstrip: Boolean = false,
-    outputFormat: OutputFormat = OutputFormat.GIF
+    outputFormat: OutputFormat = OutputFormat.GIF,
+    seamlessLoopEnabled: Boolean = false,
+    extendedLoopEndMs: Long? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotionEnabled()
@@ -83,10 +86,18 @@ fun VideoTimelineEditor(
     val safeDuration = durationMs.coerceAtLeast(100L)
     val startFraction = (trimStartMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 0.96f)
     val endFraction = (trimEndMs.toFloat() / safeDuration.toFloat()).coerceIn(startFraction + 0.02f, 1f)
+    val hasExtension = extendedLoopEndMs != null && extendedLoopEndMs > trimEndMs
+    val effectiveEndMs = if (extendedLoopEndMs != null && extendedLoopEndMs > trimEndMs) {
+        extendedLoopEndMs.coerceAtMost(safeDuration)
+    } else {
+        trimEndMs
+    }
+    val extendedFraction = (effectiveEndMs.toFloat() / safeDuration.toFloat()).coerceIn(endFraction, 1f)
     val playheadFraction = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
     val latestStartMs by rememberUpdatedState(trimStartMs)
-    val latestEndMs by rememberUpdatedState(trimEndMs)
+    val latestEndMs by rememberUpdatedState(effectiveEndMs)
+    val latestTrimEndHandleMs by rememberUpdatedState(trimEndMs)
     val latestOnTrim by rememberUpdatedState(onTrimChanged)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestHaptics by rememberUpdatedState(haptics)
@@ -166,6 +177,7 @@ fun VideoTimelineEditor(
 
             val leftHandleX = (startFraction * usableWidthPx).roundToInt()
             val rightHandleX = (handleWidthPx + endFraction * usableWidthPx).roundToInt()
+            val loopMarkerX = (handleWidthPx + extendedFraction * usableWidthPx).roundToInt()
             val playheadX = (handleWidthPx + playheadFraction * usableWidthPx).roundToInt()
 
             // Background thumbnail filmstrip
@@ -234,9 +246,9 @@ fun VideoTimelineEditor(
                     }
                 }
 
-                // Dimmed unselected regions outside trim handles
+                // Dimmed unselected regions outside active loop range
                 val startDimFraction = startFraction.coerceIn(0f, 1f)
-                val endDimFraction = (1f - endFraction).coerceIn(0f, 1f)
+                val endDimFraction = (1f - extendedFraction).coerceIn(0f, 1f)
                 if (startDimFraction > 0.001f) {
                     Box(
                         modifier = Modifier
@@ -245,6 +257,25 @@ fun VideoTimelineEditor(
                             .align(Alignment.CenterStart)
                             .background(Color.Black.copy(alpha = 0.65f))
                     )
+                }
+                if (hasExtension) {
+                    val extWidthFrac = (extendedFraction - endFraction).coerceIn(0f, 1f)
+                    if (extWidthFrac > 0.001f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(extendedFraction)
+                                .align(Alignment.CenterStart)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(extWidthFrac / extendedFraction.coerceAtLeast(0.001f))
+                                    .align(Alignment.CenterEnd)
+                                    .background(AccentMint.copy(alpha = 0.24f))
+                            )
+                        }
+                    }
                 }
                 if (endDimFraction > 0.001f) {
                     Box(
@@ -255,6 +286,29 @@ fun VideoTimelineEditor(
                             .background(Color.Black.copy(alpha = 0.65f))
                     )
                 }
+            }
+
+            // Extended seamless loop region border & endpoint needle
+            if (hasExtension) {
+                val extRailWidthDp = with(density) {
+                    (loopMarkerX - rightHandleX - handleWidthPx.roundToInt()).coerceAtLeast(0).toDp()
+                }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(rightHandleX + handleWidthPx.roundToInt(), 0) }
+                        .width(extRailWidthDp)
+                        .fillMaxHeight()
+                        .border(1.5.dp, AccentMint)
+                )
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(loopMarkerX - 2, -2) }
+                        .width(4.dp)
+                        .height(62.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(AccentMint)
+                        .testTag("timeline_loop_end_marker")
+                )
             }
 
             // Top and bottom lavender trim selection rails
@@ -330,7 +384,7 @@ fun VideoTimelineEditor(
                         ) { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount / usableWidthPx) * safeDuration).roundToLong()
-                            val newEnd = (latestEndMs + deltaMs)
+                            val newEnd = (latestTrimEndHandleMs + deltaMs)
                                 .coerceIn((latestStartMs + 100L).coerceAtMost(safeDuration), safeDuration)
                             latestOnTrim(latestStartMs, newEnd)
                             latestOnSeek(newEnd)
@@ -361,13 +415,19 @@ fun VideoTimelineEditor(
                 value = StudioFormatters.formatTimestamp(trimStartMs),
                 onClick = onEditTimestampsClick
             )
+            val centerLabel = if (hasExtension) {
+                val extMs = (effectiveEndMs - trimEndMs).coerceAtLeast(0L)
+                "Loop ${StudioFormatters.formatDurationShort((effectiveEndMs - trimStartMs).coerceAtLeast(0L))} (+${StudioFormatters.formatDurationShort(extMs)})"
+            } else {
+                "Clip ${StudioFormatters.formatDurationShort((trimEndMs - trimStartMs).coerceAtLeast(0L))}"
+            }
             Text(
-                text = "Clip ${StudioFormatters.formatDurationShort((trimEndMs - trimStartMs).coerceAtLeast(0L))}",
+                text = centerLabel,
                 style = MonoSpecStyle,
-                color = colors.onSurfaceVariant
+                color = if (hasExtension) AccentMint else colors.onSurfaceVariant
             )
             TimestampBadge(
-                label = "OUT",
+                label = if (seamlessLoopEnabled) "MIN" else "OUT",
                 value = StudioFormatters.formatTimestamp(trimEndMs),
                 onClick = onEditTimestampsClick
             )

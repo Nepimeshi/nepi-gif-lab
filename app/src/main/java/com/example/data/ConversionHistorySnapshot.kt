@@ -140,8 +140,9 @@ data class ConversionHistorySnapshot(
         ): ConversionHistorySnapshot {
             val clean = settings.sanitized()
             val format = stats.outputFormat
-            val effectiveTrimEnd = if (clean.trimEndMs > clean.trimStartMs) {
-                clean.trimEndMs.coerceAtMost(metadata.durationMs.coerceAtLeast(clean.trimStartMs))
+            val requestedOrEffectiveEnd = clean.effectiveTrimEndMs
+            val effectiveTrimEnd = if (requestedOrEffectiveEnd > clean.trimStartMs) {
+                requestedOrEffectiveEnd.coerceAtMost(metadata.durationMs.coerceAtLeast(clean.trimStartMs))
             } else {
                 metadata.durationMs
             }

@@ -49,6 +49,9 @@ import com.example.engine.OutputFormat
 import com.example.engine.PhotoCompressionEngine
 import com.example.engine.ResolutionPreset
 import com.example.engine.SavedGifResult
+import com.example.engine.SeamlessLoopDetector
+import com.example.engine.SeamlessLoopResult
+import com.example.engine.SeamlessLoopStatus
 import com.example.engine.ShareIntentParser
 import com.example.engine.SizeEstimate
 import com.example.engine.TargetFileSizeOptimizer
@@ -92,11 +95,20 @@ enum class EditorTab {
     COLOR_DITHER
 }
 
+data class SeamlessLoopUiState(
+    val enabled: Boolean = false,
+    val isSearching: Boolean = false,
+    val result: SeamlessLoopResult? = null,
+    val referenceThumbnail: Bitmap? = null,
+    val candidateThumbnail: Bitmap? = null
+)
+
 data class EditorUiState(
     val isLoadingVideo: Boolean = false,
     val errorMessage: String? = null,
     val metadata: VideoMetadata? = null,
     val settings: GifConversionSettings = GifConversionSettings.DEFAULT,
+    val seamlessLoop: SeamlessLoopUiState = SeamlessLoopUiState(),
     val filmstrip: List<Bitmap> = emptyList(),
     val isLoadingFilmstrip: Boolean = false,
     val currentPositionMs: Long = 0L,
@@ -308,6 +320,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
     private var estimateJob: Job? = null
     private var livePreviewJob: Job? = null
     private var targetSizeJob: Job? = null
+    private var seamlessLoopJob: Job? = null
     private var exportObserverJob: Job? = null
     private var previewViewportBucketPx: Int = LiveGifPreviewRenderer.DEFAULT_PREVIEW_LONG_EDGE
 
@@ -406,6 +419,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         estimateJob?.cancel()
         livePreviewJob?.cancel()
         targetSizeJob?.cancel()
+        seamlessLoopJob?.cancel()
 
         val stalePreview = _editorState.value.liveGifPreview
         val staleFilmstrip = _editorState.value.filmstrip
@@ -446,7 +460,12 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
                     cropRect = NormalizedCropRect.FULL,
                     aspectRatioPreset = AspectRatioPreset.ORIGINAL,
                     rotationDegrees = 0,
-                    loopCount = meta.loopCount
+                    loopCount = meta.loopCount,
+                    seamlessLoopEnabled = false,
+                    seamlessLoopStartPtsUs = null,
+                    seamlessLoopEndPtsUs = null,
+                    seamlessLoopEndMs = null,
+                    seamlessLoopResolved = false
                 )
 
                 _editorState.update {
@@ -486,14 +505,48 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateEditorSettings(transform: (GifConversionSettings) -> GifConversionSettings) {
+        val prev = _editorState.value.settings
         val meta = _editorState.value.metadata
-        val updated = transform(_editorState.value.settings).sanitized().let { s ->
+        val transformed = transform(prev).sanitized().let { s ->
             if (meta != null) {
                 val start = s.trimStartMs.coerceIn(0L, (meta.durationMs - 50L).coerceAtLeast(0L))
                 val end = (if (s.trimEndMs <= start) meta.durationMs else s.trimEndMs)
                     .coerceIn((start + 50L).coerceAtMost(meta.durationMs), meta.durationMs)
                 s.copy(trimStartMs = start, trimEndMs = end)
             } else s
+        }
+
+        val justEnabledLoop = !prev.seamlessLoopEnabled && transformed.seamlessLoopEnabled
+        val justDisabledLoop = prev.seamlessLoopEnabled && !transformed.seamlessLoopEnabled
+        val loopAffectingChanged = transformed.seamlessLoopEnabled && (
+            justEnabledLoop ||
+                transformed.trimStartMs != prev.trimStartMs ||
+                transformed.trimEndMs != prev.trimEndMs ||
+                transformed.cropRect != prev.cropRect ||
+                transformed.rotationDegrees != prev.rotationDegrees ||
+                transformed.useOriginalFps != prev.useOriginalFps ||
+                transformed.fps != prev.fps ||
+                transformed.speed != prev.speed
+            )
+
+        val updated = when {
+            justDisabledLoop -> transformed.copy(
+                seamlessLoopStartPtsUs = null,
+                seamlessLoopEndPtsUs = null,
+                seamlessLoopEndMs = null,
+                seamlessLoopResolved = false
+            )
+            loopAffectingChanged -> transformed.copy(
+                seamlessLoopStartPtsUs = null,
+                seamlessLoopEndPtsUs = null,
+                seamlessLoopEndMs = null,
+                seamlessLoopResolved = false
+            )
+            else -> transformed
+        }
+
+        if (justDisabledLoop) {
+            seamlessLoopJob?.cancel()
         }
 
         val stalePreviewToRecycle = if (_editorState.value.previewMode != PreviewMode.GIF_PREVIEW) {
@@ -503,12 +556,20 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         _editorState.update { state ->
-            val clampedPos = state.currentPositionMs.coerceIn(
-                updated.trimStartMs,
-                updated.trimEndMs.coerceAtLeast(updated.trimStartMs)
-            )
+            val maxPlayEnd = updated.effectiveTrimEndMs.coerceAtLeast(updated.trimStartMs)
+            val clampedPos = state.currentPositionMs.coerceIn(updated.trimStartMs, maxPlayEnd)
+            val nextLoopState = when {
+                !updated.seamlessLoopEnabled -> SeamlessLoopUiState(enabled = false)
+                loopAffectingChanged -> SeamlessLoopUiState(
+                    enabled = true,
+                    isSearching = true,
+                    result = null
+                )
+                else -> state.seamlessLoop
+            }
             state.copy(
                 settings = updated,
+                seamlessLoop = nextLoopState,
                 currentPositionMs = clampedPos,
                 liveGifPreview = if (state.previewMode == PreviewMode.GIF_PREVIEW) state.liveGifPreview else null
             )
@@ -522,9 +583,203 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
             preferencesRepo.saveLastUsedSettings(updated)
         }
 
+        if (loopAffectingChanged) {
+            scheduleSeamlessLoopDetection(debounceMs = if (justEnabledLoop) 40L else 280L)
+        }
+
         scheduleSizeEstimate()
         if (_editorState.value.previewMode == PreviewMode.GIF_PREVIEW) {
             scheduleLiveGifPreview()
+        }
+    }
+
+    fun toggleSeamlessLoop(enabled: Boolean) {
+        updateEditorSettings { it.copy(seamlessLoopEnabled = enabled) }
+    }
+
+    fun cancelSeamlessLoopSearch() {
+        seamlessLoopJob?.cancel()
+        _editorState.update { state ->
+            val s = state.settings
+            val reqStart = s.trimStartMs
+            val reqEnd = s.trimEndMs
+            val cancelledResult = SeamlessLoopResult(
+                status = SeamlessLoopStatus.INTERRUPTED,
+                requestedStartMs = reqStart,
+                requestedMinEndMs = reqEnd,
+                message = "Search stopped; keeping manual endpoint (${com.example.engine.StudioFormatters.formatTimestamp(reqEnd)})."
+            )
+            state.copy(
+                settings = s.copy(
+                    seamlessLoopStartPtsUs = null,
+                    seamlessLoopEndPtsUs = null,
+                    seamlessLoopEndMs = null,
+                    seamlessLoopResolved = true
+                ),
+                seamlessLoop = SeamlessLoopUiState(
+                    enabled = true,
+                    isSearching = false,
+                    result = cancelledResult
+                )
+            )
+        }
+    }
+
+    fun retrySeamlessLoopSearch() {
+        if (!_editorState.value.settings.seamlessLoopEnabled) {
+            toggleSeamlessLoop(true)
+        } else {
+            scheduleSeamlessLoopDetection(debounceMs = 0L)
+        }
+    }
+
+    fun useBestLoopCandidate() {
+        val state = _editorState.value
+        val res = state.seamlessLoop.result ?: return
+        val bestPtsUs = res.bestCandidatePtsUs ?: return
+        val bestEndMs = res.bestCandidateEndMs ?: return
+        val updatedSettings = state.settings.copy(
+            seamlessLoopStartPtsUs = res.authoritativeStartPtsUs ?: state.settings.seamlessLoopStartPtsUs,
+            seamlessLoopEndPtsUs = bestPtsUs,
+            seamlessLoopEndMs = bestEndMs,
+            seamlessLoopResolved = true
+        )
+        val extMs = (bestEndMs - updatedSettings.trimEndMs).coerceAtLeast(0L)
+        val updatedResult = res.copy(
+            detectedLoopStartNextCyclePtsUs = bestPtsUs,
+            detectedEndMs = bestEndMs,
+            extensionMs = extMs
+        )
+        _editorState.update {
+            it.copy(
+                settings = updatedSettings,
+                seamlessLoop = it.seamlessLoop.copy(result = updatedResult),
+                currentPositionMs = bestEndMs.coerceIn(updatedSettings.trimStartMs, bestEndMs)
+            )
+        }
+        scheduleSizeEstimate(debounceMs = 40L)
+        if (_editorState.value.previewMode == PreviewMode.GIF_PREVIEW) {
+            scheduleLiveGifPreview(debounceMs = 40L)
+        }
+    }
+
+    private fun scheduleSeamlessLoopDetection(debounceMs: Long = 260L) {
+        val source = activeFrameSource ?: return
+        seamlessLoopJob?.cancel()
+        _editorState.update {
+            it.copy(
+                seamlessLoop = SeamlessLoopUiState(
+                    enabled = true,
+                    isSearching = true,
+                    result = null
+                )
+            )
+        }
+        seamlessLoopJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val snapshotSettings = _editorState.value.settings
+            if (!snapshotSettings.seamlessLoopEnabled) return@launch
+
+            val result = try {
+                SeamlessLoopDetector.detect(
+                    frameSource = source,
+                    settings = snapshotSettings
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                SeamlessLoopResult(
+                    status = SeamlessLoopStatus.FAILED,
+                    requestedStartMs = snapshotSettings.trimStartMs,
+                    requestedMinEndMs = snapshotSettings.trimEndMs,
+                    message = t.message?.takeIf { it.isNotBlank() } ?: "Seamless loop detection failed."
+                )
+            }
+
+            if (!_editorState.value.settings.seamlessLoopEnabled) return@launch
+
+            val refPtsUs = result.authoritativeStartPtsUs ?: (snapshotSettings.trimStartMs * 1000L)
+            val candPtsUs = result.detectedLoopStartNextCyclePtsUs ?: result.bestCandidatePtsUs
+            val refThumb = decodeLoopComparisonThumb(source, snapshotSettings, refPtsUs)
+            val candThumb = candPtsUs?.let { decodeLoopComparisonThumb(source, snapshotSettings, it) }
+
+            val prevRefThumb = _editorState.value.seamlessLoop.referenceThumbnail
+            val prevCandThumb = _editorState.value.seamlessLoop.candidateThumbnail
+
+            _editorState.update { state ->
+                val cur = state.settings
+                val updatedSettings = if (result.status == SeamlessLoopStatus.FOUND &&
+                    result.detectedLoopStartNextCyclePtsUs != null
+                ) {
+                    cur.copy(
+                        seamlessLoopStartPtsUs = result.authoritativeStartPtsUs,
+                        seamlessLoopEndPtsUs = result.detectedLoopStartNextCyclePtsUs,
+                        seamlessLoopEndMs = result.detectedEndMs,
+                        seamlessLoopResolved = true
+                    )
+                } else {
+                    cur.copy(
+                        seamlessLoopStartPtsUs = result.authoritativeStartPtsUs,
+                        seamlessLoopEndPtsUs = null,
+                        seamlessLoopEndMs = null,
+                        seamlessLoopResolved = true
+                    )
+                }
+                val maxPlayEnd = updatedSettings.effectiveTrimEndMs.coerceAtLeast(updatedSettings.trimStartMs)
+                state.copy(
+                    settings = updatedSettings,
+                    seamlessLoop = SeamlessLoopUiState(
+                        enabled = true,
+                        isSearching = false,
+                        result = result,
+                        referenceThumbnail = refThumb,
+                        candidateThumbnail = candThumb
+                    ),
+                    currentPositionMs = state.currentPositionMs.coerceIn(updatedSettings.trimStartMs, maxPlayEnd)
+                )
+            }
+            scheduleDeferredBitmapCleanup {
+                if (prevRefThumb != null && !prevRefThumb.isRecycled) prevRefThumb.recycle()
+                if (prevCandThumb != null && !prevCandThumb.isRecycled) prevCandThumb.recycle()
+            }
+
+            scheduleSizeEstimate(debounceMs = 40L)
+            if (_editorState.value.previewMode == PreviewMode.GIF_PREVIEW) {
+                scheduleLiveGifPreview(debounceMs = 40L)
+            }
+        }
+    }
+
+    private suspend fun decodeLoopComparisonThumb(
+        source: VideoFrameSource,
+        settings: GifConversionSettings,
+        ptsUs: Long
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        try {
+            val outDims = GifGeometryCalculator.calculateOutputDimensions(
+                orientedSourceWidth = source.metadata.orientedWidth,
+                orientedSourceHeight = source.metadata.orientedHeight,
+                settings = settings
+            )
+            val maxEdge = maxOf(outDims.width, outDims.height).coerceAtLeast(2)
+            val scale = if (maxEdge > 160) 160.0 / maxEdge.toDouble() else 1.0
+            val tw = (outDims.width * scale).toInt().coerceAtLeast(16)
+            val th = (outDims.height * scale).toInt().coerceAtLeast(16)
+            val raw = source.getFrameAtTimeUs(ptsUs, 320) ?: return@withContext null
+            try {
+                com.example.engine.FrameTransformer.transformFrame(
+                    source = raw,
+                    extraRotationDegrees = settings.rotationDegrees,
+                    cropRect = settings.cropRect,
+                    targetWidth = tw,
+                    targetHeight = th,
+                    highQualityDownscale = true
+                )
+            } finally {
+                if (!raw.isRecycled) raw.recycle()
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -547,7 +802,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setPlaybackPosition(ms: Long) {
         val state = _editorState.value
-        val maxEnd = state.settings.trimEndMs.takeIf { it > 0L } ?: state.metadata?.durationMs ?: 0L
+        val maxEnd = state.settings.effectiveTrimEndMs.takeIf { it > 0L } ?: state.metadata?.durationMs ?: 0L
         val clamped = ms.coerceIn(state.settings.trimStartMs, maxEnd.coerceAtLeast(state.settings.trimStartMs))
         _editorState.update { it.copy(currentPositionMs = clamped) }
     }
@@ -564,7 +819,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _editorState.value
         val meta = state.metadata ?: return
         val trimStart = state.settings.trimStartMs
-        val trimEnd = state.settings.trimEndMs.coerceAtLeast(trimStart)
+        val trimEnd = state.settings.effectiveTrimEndMs.coerceAtLeast(trimStart)
         val nextPos = if ((meta.isGifInput || meta.isWebPInput) && meta.frameTimestampsUs.isNotEmpty()) {
             val curUs = state.currentPositionMs * 1000L
             val curIdx = meta.frameTimestampsUs.indexOfLast { it <= curUs }.coerceAtLeast(0)
@@ -610,6 +865,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun resetSettingsToDefaults() {
+        seamlessLoopJob?.cancel()
         val meta = _editorState.value.metadata
         viewModelScope.launch {
             preferencesRepo.resetConversionSettingsToDefault()
@@ -626,6 +882,7 @@ class GifStudioViewModel(application: Application) : AndroidViewModel(applicatio
         _editorState.update { state ->
             state.copy(
                 settings = reset,
+                seamlessLoop = SeamlessLoopUiState(),
                 liveGifPreview = if (state.previewMode == PreviewMode.GIF_PREVIEW) state.liveGifPreview else null
             )
         }

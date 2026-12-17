@@ -291,13 +291,38 @@ fun CompressScreen(
                 ) {
                     if (state.items.isNotEmpty()) {
                         item {
-                            BeforeAfterComparisonCard(
-                                activeItem = activeItem,
-                                preview = state.previewBitmaps,
-                                originalBytes = activeItem?.originalSizeBytes ?: 0L,
-                                estimatedBytes = activeEstimatedBytes,
-                                isRendering = state.isRenderingPreview
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                BeforeAfterComparisonCard(
+                                    activeItem = activeItem,
+                                    preview = state.previewBitmaps,
+                                    originalBytes = activeItem?.originalSizeBytes ?: 0L,
+                                    estimatedBytes = activeEstimatedBytes,
+                                    isRendering = state.isRenderingPreview
+                                )
+                                if (activeItem != null) {
+                                    var showProcessedAb by remember(activeItem.uri) { mutableStateOf(activeItem.savedUri != null) }
+                                    var scrubAb by remember(activeItem.uri) { mutableFloatStateOf(0f) }
+                                    val completedOutput = activeItem.savedUri != null && activeItem.compressedSizeBytes > 0L
+                                    com.example.ui.components.SharedAbComparisonCard(
+                                        showProcessed = showProcessedAb && completedOutput,
+                                        onShowProcessedChange = { wantProcessed ->
+                                            if (completedOutput || !wantProcessed) {
+                                                showProcessedAb = wantProcessed
+                                            }
+                                        },
+                                        scrubProgress = scrubAb,
+                                        onScrubProgressChange = { scrubAb = it },
+                                        stats = com.example.ui.components.AbComparisonStats(
+                                            originalFps = if (activeItem.isVideo) activeItem.fps else null,
+                                            processedFps = if (activeItem.isVideo && completedOutput) state.settings.resolveVideoFps(activeItem.fps) else null,
+                                            originalDurationMs = if (activeItem.isVideo && activeItem.durationMs > 0L) activeItem.durationMs else null,
+                                            processedDurationMs = if (activeItem.isVideo && completedOutput && activeItem.durationMs > 0L) activeItem.durationMs else null,
+                                            originalSizeBytes = activeItem.originalSizeBytes,
+                                            processedSizeBytes = if (completedOutput && activeItem.compressedSizeBytes > 0L) activeItem.compressedSizeBytes else null
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -820,6 +845,32 @@ private fun CompressionSettingsCard(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(12.dp))
+                com.example.ui.components.AiSmoothMotionSection(
+                    enabled = settings.aiSmoothMotionEnabled,
+                    mode = settings.smoothMotionMode,
+                    customFps = settings.smoothMotionCustomFps,
+                    onEnabledChange = { enabled ->
+                        onUpdateSettings {
+                            it.copy(
+                                aiSmoothMotionEnabled = enabled,
+                                smoothMotionMode = if (enabled && it.smoothMotionMode == com.example.engine.SmoothMotionMode.OFF) {
+                                    com.example.engine.SmoothMotionMode.X2
+                                } else if (!enabled) {
+                                    com.example.engine.SmoothMotionMode.OFF
+                                } else {
+                                    it.smoothMotionMode
+                                }
+                            )
+                        }
+                    },
+                    onModeChange = { mode ->
+                        onUpdateSettings { it.copy(smoothMotionMode = mode) }
+                    },
+                    onCustomFpsChange = { fps ->
+                        onUpdateSettings { it.copy(smoothMotionCustomFps = fps) }
+                    }
+                )
             }
         }
     }

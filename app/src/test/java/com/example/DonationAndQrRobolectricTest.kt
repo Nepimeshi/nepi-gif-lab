@@ -169,7 +169,9 @@ class DonationAndQrRobolectricTest {
         composeRule.onNodeWithTag("batch_convert_button").assertIsDisplayed()
 
         // Scroll to the compact Support Nepi section and click Donate
-        composeRule.onNodeWithTag("home_support_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNode(androidx.compose.ui.test.hasScrollAction())
+            .performScrollToNode(hasTestTag("home_support_section"))
+        composeRule.onNodeWithTag("home_support_section").assertIsDisplayed()
         composeRule.onNodeWithText("Support Nepi").assertIsDisplayed()
         composeRule.onNodeWithTag("home_support_button").performClick()
 

@@ -141,6 +141,19 @@ class AnimatedGifFrameSource private constructor(
         return decodeFrameAtIndexInternal(targetIndex, maxEdgePx)
     }
 
+    override fun resolveAuthoritativePtsUs(timeUs: Long): Long {
+        if (frames.isEmpty()) return 0L
+        return frames[findFrameIndexForTimeUs(timeUs)].startTimeUs
+    }
+
+    @Synchronized
+    override fun getFrameWithTimestampAtTimeUs(timeUs: Long, maxEdgePx: Int?): DecodedVideoFrame? {
+        if (isClosed || frames.isEmpty()) return null
+        val targetIndex = findFrameIndexForTimeUs(timeUs)
+        val bmp = decodeFrameAtIndexInternal(targetIndex, maxEdgePx)
+        return DecodedVideoFrame(bmp, frames[targetIndex].startTimeUs)
+    }
+
     @Synchronized
     fun getFrameAtIndex(index: Int, maxEdgePx: Int? = null): Bitmap? {
         if (isClosed || frames.isEmpty()) return null

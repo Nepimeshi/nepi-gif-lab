@@ -148,19 +148,59 @@ object LiveGifPreviewRenderer {
             settings = clean
         )
 
-        val schedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = clean.trimStartMs,
-            trimEndMs = if (clean.trimEndMs > 0L) clean.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = clean.fps,
-            speed = clean.speed,
-            reverse = clean.reverse,
-            pingPong = clean.pingPong,
-            useOriginalFps = clean.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
-        )
+        val schedule = AnimationSequenceResolver.buildResolvedSchedule(metadata, clean)
+
+        if (context != null && (clean.aiSmoothMotionEnabled || clean.aiLoopRepairEnabled) && schedule.frames.isNotEmpty()) {
+            val cacheKey = RepairedLoopPreviewCache.buildKey(
+                sourceId = "${metadata.durationMs}_${metadata.orientedWidth}x${metadata.orientedHeight}",
+                settings = clean
+            )
+            val cached = RepairedLoopPreviewCache.get(cacheKey)
+            val aiResult = if (cached != null) {
+                cached
+            } else {
+                val budget = computePreviewBudget(
+                    outputDims = outputDims,
+                    targetMaxEdgePx = targetMaxEdgePx,
+                    isLowRamDevice = isLowMemoryEnvironment(context)
+                )
+                val rawFrames = ArrayList<TimedBitmapFrame>(schedule.frames.size)
+                for (scheduled in schedule.frames) {
+                    coroutineContext.ensureActive()
+                    val raw = frameSource.getFrameAtTimeUs(scheduled.sourceTimeUs, null) ?: continue
+                    val transformed = Bitmap.createScaledBitmap(raw, budget.previewWidth, budget.previewHeight, true)
+                    if (raw !== transformed) raw.recycle()
+                    rawFrames.add(TimedBitmapFrame(transformed, scheduled.delayMs.toLong()))
+                }
+                val computed = AnimatedFrameSequenceProcessor.applyAiEnhancements(
+                    context = context,
+                    frames = rawFrames,
+                    settings = clean,
+                    sourceFps = clean.fps
+                )
+                RepairedLoopPreviewCache.put(cacheKey, computed)
+                computed
+            }
+            val aiDelays = aiResult.frames.map { it.durationMs.toInt().coerceAtLeast(10) }
+            val avgDelay = if (aiDelays.isNotEmpty()) (aiDelays.sum() / aiDelays.size).coerceIn(20, 1000) else 67
+            val firstW = aiResult.frames.firstOrNull()?.bitmap?.width ?: outputDims.width
+            val firstH = aiResult.frames.firstOrNull()?.bitmap?.height ?: outputDims.height
+            return@withContext LiveGifPreviewData(
+                frames = aiResult.frames.map { it.bitmap.copy(Bitmap.Config.ARGB_8888, false) },
+                frameDelayMs = avgDelay,
+                frameDelaysMs = aiDelays,
+                outputWidth = outputDims.width,
+                outputHeight = outputDims.height,
+                previewWidth = firstW,
+                previewHeight = firstH,
+                resolvedColorCount = clean.resolvedColorCount ?: 256,
+                totalClipFrames = aiResult.frames.size,
+                isSampledPreview = false,
+                outputFormat = clean.outputFormat,
+                webpQualityLabel = if (clean.outputFormat == OutputFormat.WEBP) clean.webpQualityPreset.label else null,
+                renderedDitherMode = clean.ditherMode
+            )
+        }
 
         val budget = computePreviewBudget(
             outputDims = outputDims,

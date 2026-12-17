@@ -66,6 +66,11 @@ data class VideoMetadata(
             colorStandard == MediaFormat.COLOR_STANDARD_BT2020
 }
 
+data class DecodedVideoFrame(
+    val bitmap: Bitmap,
+    val presentationTimeUs: Long
+)
+
 /**
  * Abstraction for streaming video or animated GIF frame extraction.
  * Allows real Android [MediaMetadataRetriever] video decoding, [AnimatedGifFrameSource] GIF
@@ -79,6 +84,57 @@ interface VideoFrameSource : Closeable {
      * Caller owns the returned [Bitmap] and should recycle it promptly to minimize peak memory.
      */
     fun getFrameAtTimeUs(timeUs: Long, maxEdgePx: Int? = null): Bitmap?
+
+    /**
+     * Resolves the authoritative container frame presentation timestamp (microseconds) closest to
+     * [timeUs], falling back to clamped [timeUs] if container timestamps are unavailable.
+     */
+    fun resolveAuthoritativePtsUs(timeUs: Long): Long {
+        val clamped = timeUs.coerceIn(0L, (metadata.durationMs * 1000L).coerceAtLeast(0L))
+        val ts = metadata.frameTimestampsUs
+        if (ts.isEmpty()) return clamped
+        val lastKnown = ts.last()
+        if (clamped > lastKnown + 50_000L && metadata.frameRate > 0f) {
+            val intervalUs = (1_000_000.0 / metadata.frameRate.toDouble()).toLong().coerceAtLeast(1000L)
+            val idx = ((clamped - lastKnown).toDouble() / intervalUs.toDouble()).roundToInt()
+            return (lastKnown + idx * intervalUs).coerceIn(0L, metadata.durationMs * 1000L)
+        }
+        return findClosestTimestampUs(ts, clamped)
+    }
+
+    /**
+     * Decodes the frame at [timeUs] and returns both its [Bitmap] and authoritative presentation
+     * timestamp in microseconds.
+     */
+    fun getFrameWithTimestampAtTimeUs(timeUs: Long, maxEdgePx: Int? = null): DecodedVideoFrame? {
+        val bmp = getFrameAtTimeUs(timeUs, maxEdgePx) ?: return null
+        return DecodedVideoFrame(
+            bitmap = bmp,
+            presentationTimeUs = resolveAuthoritativePtsUs(timeUs)
+        )
+    }
+
+    companion object {
+        internal fun findClosestTimestampUs(timestampsUs: List<Long>, targetUs: Long): Long {
+            if (timestampsUs.isEmpty()) return targetUs
+            if (targetUs <= timestampsUs.first()) return timestampsUs.first()
+            if (targetUs >= timestampsUs.last()) return timestampsUs.last()
+            var lo = 0
+            var hi = timestampsUs.lastIndex
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val v = timestampsUs[mid]
+                when {
+                    v < targetUs -> lo = mid + 1
+                    v > targetUs -> hi = mid - 1
+                    else -> return v
+                }
+            }
+            val after = timestampsUs[lo]
+            val before = timestampsUs[hi]
+            return if (abs(targetUs - before) <= abs(after - targetUs)) before else after
+        }
+    }
 }
 
 /**
@@ -310,7 +366,7 @@ class AndroidVideoFrameSource private constructor(
                 }?.takeIf { it in 1f..120f }
 
                 extractor.selectTrack(videoTrackIdx)
-                val maxSamplesToScan = 4500
+                val maxSamplesToScan = 30_000
                 val rawTimestamps = ArrayList<Long>(512)
                 while (rawTimestamps.size < maxSamplesToScan) {
                     val sampleTime = extractor.sampleTime

@@ -454,7 +454,7 @@ class GifStudioEngineRobolectricTest {
         thumb.recycle()
 
         assertEquals(Uri.parse("content://media/external/images/media/999"), saved.contentUri)
-        assertTrue(saved.fileName.startsWith("NepiGifLab_my_clip_"))
+        assertTrue(saved.fileName.startsWith("NepiMediaLab_my_clip_"))
         assertTrue(saved.fileName.endsWith(".gif"))
         assertEquals(1, insertedValues.size)
         assertEquals("image/gif", insertedValues.first().getAsString(android.provider.MediaStore.Images.Media.MIME_TYPE))

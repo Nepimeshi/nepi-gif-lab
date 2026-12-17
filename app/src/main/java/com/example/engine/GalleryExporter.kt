@@ -34,7 +34,7 @@ data class SavedGifResult(
 
 /**
  * Exports genuine animated GIFs and Animated WebPs to the Android Gallery under
- * `Pictures/Nepi GIF Lab` using MediaStore (zero storage permissions on Android 10+),
+ * `Pictures/Nepi Media Lab` using MediaStore (zero storage permissions on Android 10+),
  * plus native Share and Open in Viewer intents with accurate MIME types.
  */
 object GalleryExporter {
@@ -59,9 +59,9 @@ object GalleryExporter {
             ?.takeIf { it.isNotBlank() }
         val ext = outputFormat.extension
         return if (sanitized != null) {
-            "NepiGifLab_${sanitized}_${timestamp}_$seq.$ext"
+            "NepiMediaLab_${sanitized}_${timestamp}_$seq.$ext"
         } else {
-            "NepiGifLab_${timestamp}_$seq.$ext"
+            "NepiMediaLab_${timestamp}_$seq.$ext"
         }
     }
 

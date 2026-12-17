@@ -130,6 +130,14 @@ data class FrameSchedule(
     val isGifTimingApproximated: Boolean = false
 )
 
+enum class SmoothMotionMode(val label: String, val multiplier: Int?) {
+    OFF("Original FPS", null),
+    X2("2x FPS", 2),
+    X3("3x FPS", 3),
+    X4("4x FPS", 4),
+    CUSTOM("Custom FPS", null)
+}
+
 data class GifConversionSettings(
     val resolutionPreset: ResolutionPreset = ResolutionPreset.P360,
     val customResolutionShortEdge: Int = 360,
@@ -150,8 +158,24 @@ data class GifConversionSettings(
     val optimizeOutput: Boolean = true,
     val outputFormat: OutputFormat = OutputFormat.GIF,
     val webpQualityPreset: WebPQualityPreset = WebPQualityPreset.BALANCED,
-    val webpQuality: Int = 75
+    val webpQuality: Int = 75,
+    val seamlessLoopEnabled: Boolean = false,
+    val seamlessLoopStartPtsUs: Long? = null,
+    val seamlessLoopEndPtsUs: Long? = null,
+    val seamlessLoopEndMs: Long? = null,
+    val seamlessLoopResolved: Boolean = false,
+    val aiSmoothMotionEnabled: Boolean = false,
+    val smoothMotionMode: SmoothMotionMode = SmoothMotionMode.OFF,
+    val smoothMotionCustomFps: Float = 60f,
+    val aiLoopRepairEnabled: Boolean = false,
+    val aiLoopRepairFrameCount: Int = 4
 ) {
+    val effectiveTrimEndMs: Long
+        get() = if (seamlessLoopEnabled && seamlessLoopEndMs != null && seamlessLoopEndMs > trimStartMs) {
+            seamlessLoopEndMs
+        } else {
+            trimEndMs
+        }
     val resolvedColorCount: Int?
         get() = when (colorQualityPreset) {
             ColorQualityPreset.AUTO -> null
@@ -176,7 +200,12 @@ data class GifConversionSettings(
         speed = (if (speed.isFinite()) speed else 1f).coerceIn(0.1f, 4f),
         rotationDegrees = ((rotationDegrees % 360) + 360) % 360,
         cropRect = cropRect.clamped(),
-        webpQuality = webpQuality.coerceIn(0, 100)
+        webpQuality = webpQuality.coerceIn(0, 100),
+        seamlessLoopStartPtsUs = seamlessLoopStartPtsUs?.coerceAtLeast(0L),
+        seamlessLoopEndPtsUs = seamlessLoopEndPtsUs?.coerceAtLeast(0L),
+        seamlessLoopEndMs = seamlessLoopEndMs?.coerceAtLeast(0L),
+        smoothMotionCustomFps = (if (smoothMotionCustomFps.isFinite()) smoothMotionCustomFps else 60f).coerceIn(15f, 120f),
+        aiLoopRepairFrameCount = aiLoopRepairFrameCount.coerceIn(1, 16)
     )
 
     companion object {
@@ -283,12 +312,24 @@ object GifGeometryCalculator {
         useOriginalFps: Boolean = false,
         sourceFps: Float? = null,
         sourceFrameTimestampsUs: List<Long> = emptyList(),
-        sourceFrameDelaysMs: List<Int> = emptyList()
+        sourceFrameDelaysMs: List<Int> = emptyList(),
+        authoritativeStartUs: Long? = null,
+        loopEndExclusiveUs: Long? = null
     ): FrameSchedule {
         val safeDuration = max(100L, videoDurationMs)
+        val safeDurationUs = safeDuration * 1000L
         val start = trimStartMs.coerceIn(0L, safeDuration - 50L)
-        val end = (if (trimEndMs <= start) safeDuration else trimEndMs).coerceIn(start + 50L, safeDuration)
-        val clipDurationMs = max(50L, end - start)
+        val startUs = authoritativeStartUs?.coerceIn(0L, (safeDurationUs - 20_000L).coerceAtLeast(0L))
+            ?: (start * 1000L)
+        val resolvedLoopEndUs = loopEndExclusiveUs?.takeIf { it > startUs + 20_000L }
+            ?.coerceAtMost(safeDurationUs)
+        val end = (if (resolvedLoopEndUs != null) {
+            ((resolvedLoopEndUs + 500L) / 1000L).coerceIn(start + 20L, safeDuration)
+        } else {
+            (if (trimEndMs <= start) safeDuration else trimEndMs).coerceIn(start + 50L, safeDuration)
+        })
+        val endUs = resolvedLoopEndUs ?: (end * 1000L)
+        val clipDurationMs = max(20L, ((endUs - startUs).coerceAtLeast(20_000L) + 500L) / 1000L)
         val safeSpeed = speed.coerceIn(0.1f, 4f)
 
         val baseItems: List<FrameScheduleItem>
@@ -296,24 +337,24 @@ object GifGeometryCalculator {
         var isGifApproximated = false
 
         if (useOriginalFps) {
-            val startUs = start * 1000L
-            val endUs = end * 1000L
             val hasExplicitFrameDelays = sourceFrameDelaysMs.isNotEmpty() &&
                 sourceFrameDelaysMs.size == sourceFrameTimestampsUs.size
 
             if (hasExplicitFrameDelays) {
-                // Exact per-frame delay table (e.g., animated GIF inputs):
-                // preserves individual variable delays, total duration, and single-frame GIFs
-                // without unnecessarily dropping or duplicating frames.
+                // Exact per-frame delay table (e.g., animated GIF/WebP inputs):
+                // preserves individual variable delays, total duration, and single-frame inputs.
+                // When resolvedLoopEndUs != null, excludes the loop-boundary candidate frame at resolvedLoopEndUs.
                 val overlapping = ArrayList<Pair<Long, Long>>(sourceFrameDelaysMs.size)
                 for (i in sourceFrameDelaysMs.indices) {
-                    val frameStartMs = sourceFrameTimestampsUs[i] / 1000L
-                    val frameDelayMs = sourceFrameDelaysMs[i].toLong().coerceAtLeast(10L)
-                    val frameEndMs = frameStartMs + frameDelayMs
-                    val clippedStart = max(frameStartMs, start)
-                    val clippedEnd = min(frameEndMs, end)
-                    if (clippedEnd > clippedStart) {
-                        overlapping.add(sourceFrameTimestampsUs[i] to (clippedEnd - clippedStart))
+                    val frameStartUs = sourceFrameTimestampsUs[i]
+                    if (resolvedLoopEndUs != null && frameStartUs >= resolvedLoopEndUs) continue
+                    val frameDelayUs = sourceFrameDelaysMs[i].toLong().coerceAtLeast(10L) * 1000L
+                    val frameEndUs = frameStartUs + frameDelayUs
+                    val clippedStartUs = max(frameStartUs, startUs)
+                    val clippedEndUs = min(frameEndUs, endUs)
+                    if (clippedEndUs > clippedStartUs) {
+                        val clippedMs = max(10L, ((clippedEndUs - clippedStartUs) + 500L) / 1000L)
+                        overlapping.add(sourceFrameTimestampsUs[i] to clippedMs)
                     }
                 }
                 if (overlapping.isEmpty() && sourceFrameTimestampsUs.isNotEmpty()) {
@@ -354,12 +395,16 @@ object GifGeometryCalculator {
                 isVariableTiming = distinctDelays.size > 1
             } else {
                 val inRangeTs = if (sourceFrameTimestampsUs.size >= 2) {
-                    sourceFrameTimestampsUs.filter { it in startUs..endUs }
+                    if (resolvedLoopEndUs != null) {
+                        sourceFrameTimestampsUs.filter { it in startUs until resolvedLoopEndUs }
+                    } else {
+                        sourceFrameTimestampsUs.filter { it in startUs..endUs }
+                    }
                 } else {
                     emptyList()
                 }
 
-                if (inRangeTs.size >= 2) {
+                if (inRangeTs.size >= 2 || (resolvedLoopEndUs != null && inRangeTs.isNotEmpty())) {
                     // Variable- or constant-frame-rate clip with real container presentation timestamps
                     val built = ArrayList<FrameScheduleItem>(inRangeTs.size)
                     var accumulatedMs = 0.0
@@ -369,6 +414,8 @@ object GifGeometryCalculator {
                     for (i in 0 until inRangeTs.size) {
                         val rawDeltaUs = if (i < inRangeTs.size - 1) {
                             (inRangeTs[i + 1] - inRangeTs[i]).coerceAtLeast(1000L)
+                        } else if (resolvedLoopEndUs != null) {
+                            (resolvedLoopEndUs - inRangeTs[i]).coerceAtLeast(1000L)
                         } else {
                             val tailUs = (endUs - inRangeTs[i]).coerceAtLeast(0L)
                             val prevDeltaUs = (inRangeTs[i] - inRangeTs[i - 1]).coerceAtLeast(1000L)
@@ -412,19 +459,29 @@ object GifGeometryCalculator {
                         isGifApproximated = true
                     }
 
-                    val singlePassOutputMs = (clipDurationMs / safeSpeed.toDouble()).roundToLong().coerceAtLeast(20L)
+                    val clipSpanUs = (endUs - startUs).coerceAtLeast(20_000L)
+                    val singlePassOutputMs = ((clipSpanUs / 1000.0) / safeSpeed.toDouble()).roundToLong().coerceAtLeast(20L)
                     val baseFrameCount = max(1, (singlePassOutputMs.toDouble() / idealDelayMs).roundToInt())
+                    val effectiveIdealDelay = if (resolvedLoopEndUs != null) {
+                        singlePassOutputMs.toDouble() / baseFrameCount.toDouble()
+                    } else {
+                        idealDelayMs
+                    }
                     var errorMs = 0.0
                     val distinctDelays = HashSet<Int>()
 
                     baseItems = List(baseFrameCount) { index ->
-                        val progress = if (baseFrameCount == 1) 0.0 else index.toDouble() / (baseFrameCount - 1).toDouble()
-                        val timeMs = start + (clipDurationMs * progress).roundToLong()
-                        val targetWithErr = idealDelayMs + errorMs
+                        val timeUs = if (resolvedLoopEndUs != null) {
+                            startUs + ((index.toLong() * clipSpanUs) / baseFrameCount.toLong())
+                        } else {
+                            val progress = if (baseFrameCount == 1) 0.0 else index.toDouble() / (baseFrameCount - 1).toDouble()
+                            startUs + (clipSpanUs * progress).roundToLong()
+                        }
+                        val targetWithErr = effectiveIdealDelay + errorMs
                         val delayMs = ((targetWithErr / 10.0).roundToInt() * 10).coerceIn(20, 1000)
                         errorMs = targetWithErr - delayMs
                         distinctDelays.add(delayMs)
-                        FrameScheduleItem(sourceTimeUs = timeMs.coerceIn(start, end) * 1000L, delayMs = delayMs)
+                        FrameScheduleItem(sourceTimeUs = timeUs.coerceIn(startUs, endUs), delayMs = delayMs)
                     }
                     isVariableTiming = distinctDelays.size > 1
                 }
@@ -438,13 +495,33 @@ object GifGeometryCalculator {
                 isGifApproximated = true
             }
 
-            val singlePassOutputMs = (clipDurationMs / safeSpeed.toDouble()).roundToLong().coerceAtLeast(delayMs.toLong())
-            val baseFrameCount = max(1, (singlePassOutputMs.toDouble() / delayMs.toDouble()).roundToInt())
+            if (resolvedLoopEndUs != null) {
+                val clipSpanUs = (endUs - startUs).coerceAtLeast(20_000L)
+                val idealStepMs = 1000.0 / safeFps.toDouble()
+                val singlePassOutputMs = ((clipSpanUs / 1000.0) / safeSpeed.toDouble()).roundToLong().coerceAtLeast(20L)
+                val baseFrameCount = max(1, (singlePassOutputMs.toDouble() / idealStepMs).roundToInt())
+                val actualIdealDelayMs = singlePassOutputMs.toDouble() / baseFrameCount.toDouble()
+                var errorMs = 0.0
+                val distinctDelays = HashSet<Int>()
 
-            baseItems = List(baseFrameCount) { index ->
-                val progress = if (baseFrameCount == 1) 0.0 else index.toDouble() / (baseFrameCount - 1).toDouble()
-                val timeMs = start + (clipDurationMs * progress).roundToLong()
-                FrameScheduleItem(sourceTimeUs = timeMs.coerceIn(start, end) * 1000L, delayMs = delayMs)
+                baseItems = List(baseFrameCount) { index ->
+                    val timeUs = startUs + ((index.toLong() * clipSpanUs) / baseFrameCount.toLong())
+                    val targetWithErr = actualIdealDelayMs + errorMs
+                    val itemDelay = ((targetWithErr / 10.0).roundToInt() * 10).coerceIn(20, 1000)
+                    errorMs = targetWithErr - itemDelay
+                    distinctDelays.add(itemDelay)
+                    FrameScheduleItem(sourceTimeUs = timeUs.coerceIn(startUs, resolvedLoopEndUs - 1L), delayMs = itemDelay)
+                }
+                isVariableTiming = distinctDelays.size > 1
+            } else {
+                val singlePassOutputMs = (clipDurationMs / safeSpeed.toDouble()).roundToLong().coerceAtLeast(delayMs.toLong())
+                val baseFrameCount = max(1, (singlePassOutputMs.toDouble() / delayMs.toDouble()).roundToInt())
+
+                baseItems = List(baseFrameCount) { index ->
+                    val progress = if (baseFrameCount == 1) 0.0 else index.toDouble() / (baseFrameCount - 1).toDouble()
+                    val timeMs = start + (clipDurationMs * progress).roundToLong()
+                    FrameScheduleItem(sourceTimeUs = timeMs.coerceIn(start, end) * 1000L, delayMs = delayMs)
+                }
             }
         }
 

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Nepi GIF Lab"
+rootProject.name = "Nepi Media Lab"
 
 include(":app")

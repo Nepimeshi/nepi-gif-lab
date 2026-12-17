@@ -51,19 +51,7 @@ object GifSizeEstimator {
             settings = clean
         )
 
-        val schedule = GifGeometryCalculator.buildFrameSchedule(
-            trimStartMs = clean.trimStartMs,
-            trimEndMs = if (clean.trimEndMs > 0L) clean.trimEndMs else metadata.durationMs,
-            videoDurationMs = metadata.durationMs,
-            fps = clean.fps,
-            speed = clean.speed,
-            reverse = clean.reverse,
-            pingPong = clean.pingPong,
-            useOriginalFps = clean.useOriginalFps,
-            sourceFps = metadata.frameRate,
-            sourceFrameTimestampsUs = metadata.frameTimestampsUs,
-            sourceFrameDelaysMs = metadata.frameDelaysMs
-        )
+        val schedule = AnimationSequenceResolver.buildResolvedSchedule(metadata, clean)
 
         val totalFrames = schedule.frames.size
         if (totalFrames <= 0) {

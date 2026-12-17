@@ -11,6 +11,7 @@ import com.example.data.ConversionHistorySnapshot
 import com.example.data.ConversionHistorySnapshotCodec
 import com.example.data.GifStudioDatabase
 import com.example.data.HistoryRepository
+import com.example.engine.AnimationSequenceResolver
 import com.example.engine.AspectRatioPreset
 import com.example.engine.ColorQualityPreset
 import com.example.engine.DitherMode
@@ -79,9 +80,14 @@ class GifConversionWorker(
             val videoUri = Uri.parse(videoUriStr)
             MediaFrameSourceOpener.open(applicationContext, videoUri).use { source ->
                 resolvedSourceName = source.metadata.displayName.takeIf { it.isNotBlank() } ?: resolvedSourceName
-                val adjustedSettings = settings.copy(
+                val rawAdjusted = settings.copy(
                     trimEndMs = if (settings.trimEndMs > 0L) settings.trimEndMs else source.metadata.durationMs
                 )
+                val adjustedSettings = if (rawAdjusted.seamlessLoopEnabled && !rawAdjusted.seamlessLoopResolved) {
+                    AnimationSequenceResolver.prepareForEncoding(source, rawAdjusted).effectiveSettings
+                } else {
+                    rawAdjusted
+                }
 
                 var lastUpdateMs = 0L
                 var lastPctInt = -1
@@ -139,6 +145,7 @@ class GifConversionWorker(
                         frameSource = source,
                         settings = adjustedSettings,
                         outputFile = tempFile,
+                        context = applicationContext,
                         onProgress = progressCallback
                     )
                 }
@@ -333,6 +340,11 @@ class GifConversionWorker(
         const val KEY_OUTPUT_FORMAT = "output_format"
         const val KEY_WEBP_QUALITY_PRESET = "webp_quality_preset"
         const val KEY_WEBP_QUALITY = "webp_quality"
+        const val KEY_SEAMLESS_LOOP_ENABLED = "seamless_loop_enabled"
+        const val KEY_SEAMLESS_LOOP_START_US = "seamless_loop_start_us"
+        const val KEY_SEAMLESS_LOOP_END_US = "seamless_loop_end_us"
+        const val KEY_SEAMLESS_LOOP_END_MS = "seamless_loop_end_ms"
+        const val KEY_SEAMLESS_LOOP_RESOLVED = "seamless_loop_resolved"
 
         const val KEY_PROGRESS_PERCENT = "progress_percent"
         const val KEY_PROGRESS_STAGE = "progress_stage"
@@ -388,7 +400,12 @@ class GifConversionWorker(
             KEY_LOOP_COUNT to settings.loopCount,
             KEY_OUTPUT_FORMAT to settings.outputFormat.name,
             KEY_WEBP_QUALITY_PRESET to settings.webpQualityPreset.name,
-            KEY_WEBP_QUALITY to settings.webpQuality
+            KEY_WEBP_QUALITY to settings.webpQuality,
+            KEY_SEAMLESS_LOOP_ENABLED to settings.seamlessLoopEnabled,
+            KEY_SEAMLESS_LOOP_START_US to (settings.seamlessLoopStartPtsUs ?: -1L),
+            KEY_SEAMLESS_LOOP_END_US to (settings.seamlessLoopEndPtsUs ?: -1L),
+            KEY_SEAMLESS_LOOP_END_MS to (settings.seamlessLoopEndMs ?: -1L),
+            KEY_SEAMLESS_LOOP_RESOLVED to settings.seamlessLoopResolved
         )
 
         internal fun parseSettings(data: Data): GifConversionSettings {
@@ -435,7 +452,12 @@ class GifConversionWorker(
                 loopCount = data.getInt(KEY_LOOP_COUNT, 0),
                 outputFormat = outputFormat,
                 webpQualityPreset = webpPreset,
-                webpQuality = data.getInt(KEY_WEBP_QUALITY, 75)
+                webpQuality = data.getInt(KEY_WEBP_QUALITY, 75),
+                seamlessLoopEnabled = data.getBoolean(KEY_SEAMLESS_LOOP_ENABLED, false),
+                seamlessLoopStartPtsUs = data.getLong(KEY_SEAMLESS_LOOP_START_US, -1L).takeIf { it >= 0L },
+                seamlessLoopEndPtsUs = data.getLong(KEY_SEAMLESS_LOOP_END_US, -1L).takeIf { it >= 0L },
+                seamlessLoopEndMs = data.getLong(KEY_SEAMLESS_LOOP_END_MS, -1L).takeIf { it >= 0L },
+                seamlessLoopResolved = data.getBoolean(KEY_SEAMLESS_LOOP_RESOLVED, false)
             ).sanitized()
         }
     }

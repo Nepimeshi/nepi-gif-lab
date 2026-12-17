@@ -78,7 +78,12 @@ object GifSettingsCodec {
             "loop=${s.loopCount}",
             "fmt=${s.outputFormat.name}",
             "wqp=${s.webpQualityPreset.name}",
-            "wq=${s.webpQuality}"
+            "wq=${s.webpQuality}",
+            "sl=${s.seamlessLoopEnabled}",
+            "slr=${s.seamlessLoopResolved}",
+            "sls=${s.seamlessLoopStartPtsUs ?: -1L}",
+            "sle=${s.seamlessLoopEndPtsUs ?: -1L}",
+            "slem=${s.seamlessLoopEndMs ?: -1L}"
         ).joinToString(";")
     }
 
@@ -120,7 +125,12 @@ object GifSettingsCodec {
                 ?: OutputFormat.GIF,
             webpQualityPreset = WebPQualityPreset.entries.firstOrNull { it.name == map["wqp"] }
                 ?: WebPQualityPreset.BALANCED,
-            webpQuality = map["wq"]?.toIntOrNull() ?: 75
+            webpQuality = map["wq"]?.toIntOrNull() ?: 75,
+            seamlessLoopEnabled = map["sl"]?.toBooleanStrictOrNull() ?: false,
+            seamlessLoopResolved = map["slr"]?.toBooleanStrictOrNull() ?: false,
+            seamlessLoopStartPtsUs = map["sls"]?.toLongOrNull()?.takeIf { it >= 0L },
+            seamlessLoopEndPtsUs = map["sle"]?.toLongOrNull()?.takeIf { it >= 0L },
+            seamlessLoopEndMs = map["slem"]?.toLongOrNull()?.takeIf { it >= 0L }
         ).sanitized()
     }
 }

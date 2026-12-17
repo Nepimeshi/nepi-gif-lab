@@ -140,7 +140,7 @@ fun HomeScreen(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "100% Offline Native Engine",
+                                text = "Create. Convert. Compress.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
@@ -162,7 +162,28 @@ fun HomeScreen(
                 }
             }
 
-            // Primary Import Studio Action Surface
+            // Hero Overview
+            item {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = "Your media, your way.",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.onBackground
+                    )
+                    Text(
+                        text = "Create animations, convert formats, and compress photos and videos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Primary Destination 1: Create & Convert
             item {
                 val shape = RoundedCornerShape(24.dp)
                 Column(
@@ -173,6 +194,7 @@ fun HomeScreen(
                         .background(colors.surfaceContainer)
                         .border(1.dp, colors.outlineVariant.copy(alpha = 0.65f), shape)
                         .padding(20.dp)
+                        .testTag("home_create_convert_card")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -194,12 +216,12 @@ fun HomeScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Craft Animated GIFs",
+                                text = "Create & Convert",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = colors.onSurface
                             )
                             Text(
-                                text = "Trim frame-by-frame, crop, tune palette & dithering with real live preview.",
+                                text = "Video → GIF & WebP, GIF ↔ WebP, trim, crop & seamless loop detection.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
@@ -246,11 +268,58 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .testTag("batch_convert_button")
                     )
+                }
+            }
+
+            // Primary Destination 2: Compress Media
+            item {
+                val shape = RoundedCornerShape(24.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(colors.surfaceContainer)
+                        .border(1.dp, AccentMint.copy(alpha = 0.35f), shape)
+                        .padding(20.dp)
+                        .testTag("home_compress_media_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(AccentMint.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Compress,
+                                contentDescription = null,
+                                tint = AccentMint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Compress Media",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = "Lossless & lossy photo/video compression, H.264/H.265, target size & Replace Original.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
 
                     StudioPillButton(
                         text = "Compress Photos & Videos",
                         icon = Icons.Rounded.Compress,
-                        variant = StudioButtonVariant.OUTLINED,
+                        variant = StudioButtonVariant.TONAL,
                         onClick = {
                             haptics.perform(StudioHapticEvent.PRIMARY_ACTION)
                             onOpenCompress()
@@ -268,7 +337,7 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StudioActionRow(
                         title = "Conversion History",
-                        subtitle = if (recentHistory.isEmpty()) "Saved GIFs appear here"
+                        subtitle = if (recentHistory.isEmpty()) "Saved animations & compressed media appear here"
                         else "${recentHistory.size} recent exports ready to view or share",
                         icon = Icons.Rounded.History,
                         iconAccent = AccentBlue,
@@ -341,12 +410,12 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "No GIFs crafted yet",
+                            text = "No exports yet",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onSurface
                         )
                         Text(
-                            text = "Pick any video, animated GIF, or WebP from your phone to start converting offline into Pictures/Nepi Media Lab.",
+                            text = "Pick any video, animated GIF, WebP, or photo to convert or compress offline into Pictures/Nepi Media Lab.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )

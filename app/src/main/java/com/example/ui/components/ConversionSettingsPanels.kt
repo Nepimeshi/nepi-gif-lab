@@ -1,9 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,21 +27,26 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +66,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -77,9 +86,11 @@ import com.example.engine.GifGeometryCalculator
 import com.example.engine.NormalizedCropRect
 import com.example.engine.OutputFormat
 import com.example.engine.ResolutionPreset
+import com.example.engine.SeamlessLoopStatus
 import com.example.engine.StudioFormatters
 import com.example.engine.VideoMetadata
 import com.example.engine.WebPQualityPreset
+import com.example.viewmodel.SeamlessLoopUiState
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCoral
@@ -216,7 +227,14 @@ fun TrimAndCropPanel(
     onApplyAspectRatio: (AspectRatioPreset) -> Unit,
     onRotate90: () -> Unit,
     onToggleCropOverlay: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    seamlessLoop: SeamlessLoopUiState = SeamlessLoopUiState(),
+    onToggleSeamlessLoop: (Boolean) -> Unit = { enabled ->
+        onUpdateSettings { it.copy(seamlessLoopEnabled = enabled) }
+    },
+    onCancelSeamlessLoopSearch: () -> Unit = {},
+    onRetrySeamlessLoopSearch: () -> Unit = {},
+    onUseBestLoopCandidate: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
 
@@ -418,12 +436,13 @@ fun TrimAndCropPanel(
         modifier = modifier.fillMaxWidth()
     ) {
         // Precise numerical trim inputs (auto-applied)
+        val effectiveClipEnd = settings.effectiveTrimEndMs.coerceAtLeast(settings.trimStartMs)
         SectionHeader(
             title = "Precise Trim (MM:SS.cc)",
             icon = Icons.Rounded.ContentCut,
             accent = AccentLavender,
             trailingBadge = StudioFormatters.formatDurationShort(
-                (settings.trimEndMs - settings.trimStartMs).coerceAtLeast(0L)
+                (effectiveClipEnd - settings.trimStartMs).coerceAtLeast(0L)
             )
         )
 
@@ -457,7 +476,11 @@ fun TrimAndCropPanel(
                     endUserEdited = true
                     endError = false
                 },
-                label = "End (${StudioFormatters.formatTimestamp(metadata.durationMs)})",
+                label = if (settings.seamlessLoopEnabled) {
+                    "Min End (${StudioFormatters.formatTimestamp(metadata.durationMs)})"
+                } else {
+                    "End (${StudioFormatters.formatTimestamp(metadata.durationMs)})"
+                },
                 isError = endError,
                 onDone = {
                     applyEndNow()
@@ -467,6 +490,41 @@ fun TrimAndCropPanel(
                     .weight(1f)
                     .onFocusChanged { endFocused = it.isFocused }
                     .testTag("trim_end_input")
+            )
+        }
+
+        // Seamless Loop Detection card (shared across GIF & Animated WebP)
+        SeamlessLoopDetectionCard(
+            enabled = settings.seamlessLoopEnabled,
+            seamlessLoop = seamlessLoop,
+            requestedMinEndMs = settings.trimEndMs,
+            outputFormat = settings.outputFormat,
+            onToggle = onToggleSeamlessLoop,
+            onCancelSearch = onCancelSeamlessLoopSearch,
+            onRetrySearch = onRetrySeamlessLoopSearch,
+            onUseBestCandidate = onUseBestLoopCandidate
+        )
+
+        androidx.compose.material3.OutlinedButton(
+            onClick = {
+                if (!settings.seamlessLoopEnabled) {
+                    onToggleSeamlessLoop(true)
+                } else {
+                    onRetrySeamlessLoopSearch()
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Find Seamless Loop Inside Video")
+        }
+
+        if (settings.seamlessLoopEnabled) {
+            AiLoopRepairSection(
+                enabled = settings.aiLoopRepairEnabled,
+                onEnabledChange = { enabled ->
+                    onUpdateSettings { it.copy(aiLoopRepairEnabled = enabled) }
+                },
+                modifier = Modifier.padding(top = 8.dp)
             )
         }
 
@@ -954,6 +1012,32 @@ fun ResolutionAndTimingPanel(
                     .testTag("fps_custom_input")
             )
         }
+
+        AiSmoothMotionSection(
+            enabled = settings.aiSmoothMotionEnabled,
+            mode = settings.smoothMotionMode,
+            customFps = settings.smoothMotionCustomFps,
+            onEnabledChange = { enabled ->
+                onUpdateSettings {
+                    it.copy(
+                        aiSmoothMotionEnabled = enabled,
+                        smoothMotionMode = if (enabled && it.smoothMotionMode == com.example.engine.SmoothMotionMode.OFF) {
+                            com.example.engine.SmoothMotionMode.X2
+                        } else if (!enabled) {
+                            com.example.engine.SmoothMotionMode.OFF
+                        } else {
+                            it.smoothMotionMode
+                        }
+                    )
+                }
+            },
+            onModeChange = { mode ->
+                onUpdateSettings { it.copy(smoothMotionMode = mode) }
+            },
+            onCustomFpsChange = { fps ->
+                onUpdateSettings { it.copy(smoothMotionCustomFps = fps) }
+            }
+        )
 
         // E. Playback Speed
         SectionHeader(
@@ -1527,4 +1611,431 @@ private fun StudioTextField(
         ),
         modifier = modifier
     )
+}
+
+@Composable
+private fun SeamlessLoopDetectionCard(
+    enabled: Boolean,
+    seamlessLoop: SeamlessLoopUiState,
+    requestedMinEndMs: Long,
+    outputFormat: OutputFormat,
+    onToggle: (Boolean) -> Unit,
+    onCancelSearch: () -> Unit,
+    onRetrySearch: () -> Unit,
+    onUseBestCandidate: () -> Unit = {}
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalStudioHaptics.current
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (enabled) colors.primaryContainer.copy(alpha = 0.28f)
+                else colors.surfaceContainer
+            )
+            .border(
+                width = if (enabled) 1.5.dp else 1.dp,
+                color = if (enabled) colors.primary.copy(alpha = 0.6f) else colors.outlineVariant.copy(alpha = 0.6f),
+                shape = shape
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("seamless_loop_card")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(AccentMint.copy(alpha = 0.16f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AllInclusive,
+                    contentDescription = null,
+                    tint = AccentMint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Seamless Loop Detection",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface
+                )
+                Text(
+                    text = if (enabled) {
+                        "End acts as minimum · auto-finds matching ${outputFormat.shortLabel} loop"
+                    } else {
+                        "Automatically extend End to a matching loop frame"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { checked ->
+                    haptics.perform(StudioHapticEvent.SELECTION)
+                    onToggle(checked)
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onPrimary,
+                    checkedTrackColor = colors.primary,
+                    uncheckedThumbColor = colors.onSurfaceVariant,
+                    uncheckedTrackColor = colors.surfaceContainerHighest
+                ),
+                modifier = Modifier.testTag("seamless_loop_toggle")
+            )
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            val res = seamlessLoop.result
+            val statusShape = RoundedCornerShape(12.dp)
+            when {
+                seamlessLoop.isSearching -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = colors.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Searching forward from ${StudioFormatters.formatTimestamp(requestedMinEndMs)}…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = colors.surfaceContainerHighest,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCancelSearch)
+                                .testTag("seamless_loop_stop_button")
+                        ) {
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                res?.status == SeamlessLoopStatus.FOUND -> {
+                    val detectedEnd = res.detectedEndMs ?: requestedMinEndMs
+                    val extMs = res.extensionMs.coerceAtLeast(0L)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(AccentMint.copy(alpha = 0.14f))
+                            .border(1.dp, AccentMint.copy(alpha = 0.45f), statusShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = AccentMint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Seamless loop found · End ${StudioFormatters.formatTimestamp(detectedEnd)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = if (extMs > 0L) {
+                                    "Extended +${StudioFormatters.formatDurationShort(extMs)} past minimum (${outputFormat.shortLabel})"
+                                } else {
+                                    "Aligned right at minimum boundary (${outputFormat.shortLabel})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            color = AccentMint.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "+${StudioFormatters.formatDurationShort(extMs)}",
+                                style = MonoSpecStyle.copy(fontWeight = FontWeight.SemiBold),
+                                color = AccentMint,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                res?.status == SeamlessLoopStatus.BEST_CANDIDATE -> {
+                    val bestEndMs = res.bestCandidateEndMs ?: requestedMinEndMs
+                    val simPct = (res.bestCandidateSimilarity.coerceIn(0f, 1f) * 100f).roundToInt()
+                    val isApplied = res.detectedLoopStartNextCyclePtsUs != null
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(AccentAmber.copy(alpha = 0.12f))
+                            .border(1.dp, AccentAmber.copy(alpha = 0.45f), statusShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isApplied) {
+                                    "Best candidate applied · ${StudioFormatters.formatTimestamp(bestEndMs)} ($simPct%)"
+                                } else {
+                                    "No close match · Best at ${StudioFormatters.formatTimestamp(bestEndMs)} ($simPct%)"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = if (isApplied) {
+                                    "Previewing best available candidate (${outputFormat.shortLabel})"
+                                } else {
+                                    "Manual end preserved (${StudioFormatters.formatTimestamp(requestedMinEndMs)})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                        if (!isApplied) {
+                            Surface(
+                                color = colors.primaryContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onUseBestCandidate)
+                                    .testTag("seamless_loop_use_best_button")
+                            ) {
+                                Text(
+                                    text = "Preview",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                res?.status == SeamlessLoopStatus.NOT_FOUND -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(AccentAmber.copy(alpha = 0.12f))
+                            .border(1.dp, AccentAmber.copy(alpha = 0.4f), statusShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "No suitable loop found · Using ${StudioFormatters.formatTimestamp(requestedMinEndMs)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = res.message ?: "Manual end timestamp preserved.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                res?.status == SeamlessLoopStatus.INTERRUPTED -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = res.message ?: "Loop search stopped; manual end preserved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = colors.primaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRetrySearch)
+                                .testTag("seamless_loop_retry_button")
+                        ) {
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                res?.status == SeamlessLoopStatus.FAILED -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(statusShape)
+                            .background(colors.errorContainer.copy(alpha = 0.35f))
+                            .border(1.dp, colors.error.copy(alpha = 0.45f), statusShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("seamless_loop_status")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = colors.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = res.message ?: "Loop search failed; manual end preserved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = colors.primaryContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRetrySearch)
+                                .testTag("seamless_loop_retry_button")
+                        ) {
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (res != null && (res.status == SeamlessLoopStatus.FOUND || res.status == SeamlessLoopStatus.BEST_CANDIDATE) &&
+                (seamlessLoop.referenceThumbnail != null || seamlessLoop.candidateThumbnail != null)
+            ) {
+                val passed = res.status == SeamlessLoopStatus.FOUND
+                val simPct = ((if (passed) res.visualSimilarity else res.bestCandidateSimilarity).coerceIn(0f, 1f) * 100f).roundToInt()
+                val candMs = res.detectedEndMs ?: res.bestCandidateEndMs ?: requestedMinEndMs
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(statusShape)
+                        .background(colors.surfaceContainerHigh)
+                        .padding(10.dp)
+                ) {
+                    seamlessLoop.referenceThumbnail?.takeIf { !it.isRecycled }?.let { refBmp ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Image(
+                                bitmap = refBmp.asImageBitmap(),
+                                contentDescription = "Reference frame",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black)
+                            )
+                            Text(
+                                text = "Start · ${StudioFormatters.formatTimestamp(res.requestedStartMs)}",
+                                style = MonoSpecStyle,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    seamlessLoop.candidateThumbnail?.takeIf { !it.isRecycled }?.let { candBmp ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Image(
+                                bitmap = candBmp.asImageBitmap(),
+                                contentDescription = "Best candidate frame",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black)
+                            )
+                            Text(
+                                text = "${StudioFormatters.formatTimestamp(candMs)} · $simPct% ${if (passed) "✓" else "(below)"}",
+                                style = MonoSpecStyle,
+                                color = if (passed) AccentMint else AccentAmber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
