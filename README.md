@@ -2,7 +2,7 @@
 
 **Nepi Media Lab** (formerly *Nepi GIF Lab*) is a free, private, 100% offline native Android media studio built with Kotlin and Jetpack Compose for converting videos, GIFs, and Animated WebPs — and compressing photos and videos losslessly or to a target file size.
 
-All media decoding, frame transformation, color quantization, dithering, preview rendering, compression, and encoding run directly on your device — with **no `INTERNET` permission**, no cloud uploads, no advertisements, no analytics, and no subscriptions.
+All media decoding, frame transformation, color quantization, dithering, preview rendering, compression, encoding, and RIFE 4.9 AI frame interpolation run directly on your device — with no cloud uploads, no advertisements, no analytics, and no subscriptions. (`INTERNET` permission is used solely when you choose to download the optional ~20.46 MB RIFE 4.9 ONNX model in-app.)
 
 ---
 

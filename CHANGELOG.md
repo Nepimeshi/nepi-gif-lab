@@ -4,6 +4,18 @@ All notable changes to **Nepi Media Lab** (formerly *Nepi GIF Lab*) are document
 
 ---
 
+## v1.3.8 (`versionCode 12`)
+
+### Added
+- **Shared RIFE 4.9 ONNX AI Frame Interpolation Engine (`FrameInterpolationEngine`, `AnimatedFrameSequenceProcessor`)**: On-device frame interpolation powered by ONNX Runtime (`1.20.0`) with scene-cut and duplicate-frame guards, 32px edge-replication padding, and XNNPACK/NNAPI provider support.
+- **Lazy In-App Model Management (`InterpolationModelManager`, `AiModelDownloadDialog`)**: Downloads the pinned `rife49.onnx` model (~20.46 MB, MIT) into app-private storage (`filesDir/models/rife49.onnx`) only after explicit user confirmation, with HTTP `Range` resume, progress reporting, cancellation, retry, and strict SHA-256 verification.
+- **AI Smooth Motion**: Optional `2x`, `3x`, `4x`, and `Custom FPS` interpolation across GIF, Animated WebP, and Video Compression (`VideoCompressionEngine`), keeping image-only compression free of video-only controls.
+- **Seamless Loop Finder & AI Loop Repair**: Added standalone **Find Seamless Loop Inside Video** button and optional **AI Loop Repair** inside **Trim & Crop → Seamless Loop** (`~200 ms` FPS-scaled transition, `100%` pixel-identical decoded first and final frames, and `AiLoopRepairVerificationBadge`).
+- **Unified Presentation Timeline & Shared A/B Comparison (`PresentationTimeline`, `SharedAbComparisonCard`)**: Cumulative error-diffusion timing for GIF (10 ms) and WebP (1 ms), plus Original / Processed switching and synchronized scrubbing.
+- **Attribution**: Added `THIRD_PARTY_NOTICES.md` for `rife49.onnx` (`edgetools/rife`, MIT) and `onnxruntime-android` (MIT).
+
+---
+
 ## v1.3.0 (`versionCode 4`)
 
 ### Added
